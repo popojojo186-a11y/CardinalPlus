@@ -27,6 +27,8 @@ import requests
 
 from webapp import version as plus_version
 
+SETUP = "Setup.bat" if os.name == "nt" else "bash start.sh"   # чем ставить библиотеки вручную
+
 logger = logging.getLogger("FPC.webapp")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # папка Cardinal
@@ -265,7 +267,7 @@ def _pip() -> bool:
         r = subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=ROOT, capture_output=True,
                            text=True, timeout=600, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if r.returncode != 0:
-            logger.warning("Cardinal Plus: не удалось поставить новые библиотеки — запустите Setup.bat.")
+            logger.warning(f"Cardinal Plus: не удалось поставить новые библиотеки — запустите {SETUP}.")
             logger.debug(r.stdout[-2000:] + r.stderr[-2000:])
         return r.returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -482,7 +484,7 @@ def tg_update(tgbot, m) -> None:
             tgbot.bot.send_message(m.chat.id, "❌ Обновление не удалось. Ничего не сломалось — работает прежняя версия.")
             return
         tgbot.bot.send_message(m.chat.id, f"✅ Cardinal Plus {r['to']} установлен. Перезапускаю Cardinal — через полминуты всё заработает."
-                               + ("" if r["libraries"] else "\n\n⚠️ Новые библиотеки поставить не удалось — запустите Setup.bat."))
+                               + ("" if r["libraries"] else f"\n\n⚠️ Новые библиотеки поставить не удалось — запустите {SETUP}."))
         _stage("restart")
         from webapp import plugin_installer
         plugin_installer.restart(delay=2)
