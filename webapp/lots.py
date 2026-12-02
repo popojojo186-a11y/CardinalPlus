@@ -28,6 +28,7 @@ logger = logging.getLogger("FPC.webapp")
 
 SUBCATS_PATH = "storage/cache/webapp_lot_subcategories.json"
 LIST_TTL = 60
+PROFILE_TTL = 120            # раз во сколько секунд заглядывать в профиль на FunPay за новыми разделами с лотами
 REQUEST_PAUSE = 0.6          # пауза между запросами к FunPay при массовых изменениях
 MAX_BULK = 300
 
@@ -42,6 +43,7 @@ class LotsService:
         self._lock = threading.RLock()
         self._funpay_lock = threading.Lock()   # не больше одной «тяжёлой» операции с FunPay одновременно
         self._cache: tuple[float, dict] | None = None
+        self._profile_subs: tuple[float, set[int]] | None = None   # разделы из свежего профиля FunPay
         self.jobs: dict[str, dict] = {}
         # Цена из редактора лота (то, что получает продавец) и коэффициент «цена на витрине / цена продавца»
         # по подкатегориям. Нужны, чтобы предпросмотр массовых изменений считался от правильной цены.
@@ -87,10 +89,29 @@ class LotsService:
     def _acc(self):
         return self._demo or self.crd.account
 
-    def _known_subcategories(self) -> set[int]:
+    def _live_subcategories(self, force: bool = False) -> set[int]:
+        """Разделы, где сейчас есть активные лоты, — из свежего профиля на FunPay.
+        Профиль Cardinal загружается только при запуске, поэтому без этого лот в новом разделе
+        (например, первый лот Telegram Stars) появлялся бы в приложении только после перезапуска."""
+        with self._lock:
+            cached = self._profile_subs
+        if cached and not force and time.time() - cached[0] < PROFILE_TTL:
+            return cached[1]
+        acc = self.crd.account
+        try:
+            profile = acc.get_user(acc.id)
+            ids = {int(sub.id) for sub in profile.get_sorted_lots(2).keys() if sub.type is SubCategoryTypes.COMMON}
+        except Exception:
+            logger.debug("TRACEBACK", exc_info=True)
+            return cached[1] if cached else set()
+        with self._lock:
+            self._profile_subs = (time.time(), ids)
+        return ids
+
+    def _known_subcategories(self, fresh: bool = False) -> set[int]:
         if self._demo is not None:
             return self._demo.subcategory_ids()
-        ids: set[int] = set()
+        ids: set[int] = set(self._live_subcategories(force=fresh))
         if os.path.exists(SUBCATS_PATH):
             try:
                 with open(SUBCATS_PATH, "r", encoding="utf-8") as f:
@@ -134,7 +155,7 @@ class LotsService:
         with self._lock:
             cached = self._cache[1] if (not refresh and self._cache and time.time() - self._cache[0] < LIST_TTL) else None
         if cached is None:
-            cached = self._load()
+            cached = self._load(fresh=refresh)
             with self._lock:
                 self._cache = (time.time(), cached)
         # «Ваша цена» могла уточниться после загрузки списка — пересчитываем
@@ -144,9 +165,9 @@ class LotsService:
                     l.update(self._my_price_info(l["id"], s["id"], l["price"]))
         return cached
 
-    def _load(self) -> dict:
+    def _load(self, fresh: bool = False) -> dict:
         acc = self._acc()
-        sub_ids = self._known_subcategories()
+        sub_ids = self._known_subcategories(fresh=fresh)
         games: dict[int, dict] = {}
         errors = []
         still_used = set()

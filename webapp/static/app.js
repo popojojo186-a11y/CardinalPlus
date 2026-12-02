@@ -58,6 +58,7 @@
         home: '<path d="M3 10.2 12 3l9 7.2V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/>',
         wallet: '<rect x="3" y="5.5" width="18" height="14" rx="3"/><path d="M3 10h18M15.5 15h2"/>',
         refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M20.5 3.5V8H16"/>',
+        power: '<path d="M12 3v8.5"/><path d="M6.6 6.4a8 8 0 1 0 10.8 0"/>',
         trend: '<path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
         chart: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
         coins: '<circle cx="9" cy="9" r="6"/><path d="M15.5 9.2A6 6 0 1 1 9.2 15.5"/><path d="M9 6.5v5M7.5 8h2.25a1.25 1.25 0 0 1 0 2.5H7.5"/>',
@@ -1169,18 +1170,39 @@
             toast("Обновление заработает после перезапуска Cardinal");
             if (stack.length === 0 ? currentTab === "plugins" : stack[stack.length - 1].type === "plugin") render(true);  // показать плашку «ждёт перезапуска»
         });
-        box.querySelector("#rs-go").addEventListener("click", async () => {
-            haptic("medium");
-            try { await api("/api/restart", { method: "POST", body: {} }); }
-            catch (e) { toast(e.message, "err"); notify("error"); return; }
-            if (state.keepAlive) return waitRestart(box);
-            box.innerHTML = `<div class="empty" style="padding:28px 12px 12px"><div class="e spin">${icon("refresh")}</div><div class="h">Cardinal перезапускается</div>${inTelegram
-                ? "Через полминуты откройте приложение заново кнопкой в боте."
-                : "Через полминуты отправьте боту <code>/web</code> и войдите по новой ссылке."}</div>
-                ${inTelegram ? `<button class="btn" id="rs-close">Закрыть приложение</button>` : ""}`;
-            const c = box.querySelector("#rs-close");
-            if (c) c.addEventListener("click", () => { try { tg.close(); } catch (e) {} });
-        });
+        box.querySelector("#rs-go").addEventListener("click", () => runRestart(box));
+    }
+    // Перезапустить Cardinal и показать, что делать дальше (с «входной дверью» — ждём и подключаемся сами)
+    async function runRestart(box) {
+        haptic("medium");
+        const go = box.querySelector("#rs-go");
+        if (go) go.disabled = true;
+        try { await api("/api/restart", { method: "POST", body: {} }); }
+        catch (e) { if (go) go.disabled = false; toast(e.message, "err"); notify("error"); return; }
+        if (state.keepAlive) return waitRestart(box);
+        box.innerHTML = `<div class="empty" style="padding:28px 12px 12px"><div class="e spin">${icon("refresh")}</div><div class="h">Cardinal перезапускается</div>${inTelegram
+            ? "Через полминуты откройте приложение заново кнопкой в боте."
+            : "Через полминуты отправьте боту <code>/web</code> и войдите по новой ссылке."}</div>
+            ${inTelegram ? `<button class="btn" id="rs-close">Закрыть приложение</button>` : ""}`;
+        const c = box.querySelector("#rs-close");
+        if (c) c.addEventListener("click", () => { try { tg.close(); } catch (e) {} });
+    }
+    // Настройки → «Перезапустить Cardinal»
+    function restartSheet() {
+        haptic("medium");
+        const sh = openSheet(`<div class="detail" id="rs-box"></div>`);
+        const box = sh.querySelector("#rs-box");
+        const after = state.keepAlive
+            ? "Приложение останется открытым и подключится само — адрес не изменится."
+            : inTelegram ? "После перезапуска откройте приложение заново кнопкой в боте."
+            : "После перезапуска получите новую ссылку командой <code>/web</code> в боте.";
+        box.innerHTML = `
+            <div class="head"><div class="ic tint-red">${icon("power")}</div><div style="flex:1;min-width:0"><div class="title">Перезапустить Cardinal</div><div class="sub">Займёт около 30 секунд</div></div></div>
+            <div class="plugin-desc" style="margin-bottom:14px">Cardinal закроется и запустится заново: подхватит новые настройки, плагины и библиотеки. ${after}<br><br>Пока он перезапускается, автоответы и автовыдача не работают — лучше не делать этого, когда идёт поток заказов.</div>
+            <button class="btn" id="rs-go">${icon("power")}<span>Перезапустить</span></button>
+            <button class="btn secondary" id="rs-no">Отмена</button>`;
+        box.querySelector("#rs-no").addEventListener("click", () => closeSheet());
+        box.querySelector("#rs-go").addEventListener("click", () => runRestart(box));
     }
 
     // ---------- прошлые версии плагина (копии, которые сохраняет обновление) ----------
@@ -2475,7 +2497,7 @@
     const SETTING_ICONS = {
         autoRaise: ["up", "brand"], autoResponse: ["chat", "blue"], autoDelivery: ["send", "green"],
         multiDelivery: ["layers", "violet"], autoRestore: ["restore", "teal"], autoDisable: ["pause", "amber"],
-        sendGreetings: ["smile", "amber"], confirmReminder: ["clock", "blue"], dailyReport: ["chart", "violet"], onlyNewChats: ["sparkle", "violet"], sendReply: ["check", "green"],
+        sendGreetings: ["smile", "amber"], confirmReminder: ["clock", "blue"], autoTicket: ["inbox", "teal"], dailyReport: ["chart", "violet"], onlyNewChats: ["sparkle", "violet"], sendReply: ["check", "green"],
         keepSentMessagesUnread: ["eyeoff", "gray"], oldMsgGetMode: ["history", "gray"],
         blockDelivery: ["ban", "red"], blockResponse: ["ban", "red"],
         blockNewMessageNotification: ["belloff", "red"], blockNewOrderNotification: ["belloff", "red"],
@@ -2485,6 +2507,7 @@
     const fieldVal = (i, o) => ((i.fields || []).find((f) => f.option === o) || {}).value;
     const SETTING_PREVIEW = {
         waitReply: (i) => `Напомнить, если не ответили за ${fieldVal(i, "waitReplyMinutes")} мин`,
+        autoTicket: (i) => `Через ${fieldVal(i, "autoTicketHours")} ч после оплаты · до ${fieldVal(i, "autoTicketMax")} заказов в обращении`,
         watchdog: (i) => `Сообщить, если нет связи дольше ${fieldVal(i, "watchdogMinutes")} мин`,
         quietHours: (i) => `С ${fieldVal(i, "quietFrom")} до ${fieldVal(i, "quietTo")} · ${fieldVal(i, "quietMode") === "hold" ? "копить до утра" : "без звука"}`,
     };
@@ -2562,7 +2585,8 @@
         const tgGroup = `<div class="grp">${sectionHead("Telegram")}<div class="list">
             <button class="item clickable" id="open-notif"><div class="ic tint-blue">${icon("tg")}</div><div class="body"><div class="t">Уведомления в Telegram</div><div class="s">Что присылать: заказы, сообщения, отзывы…</div></div><div class="chev">${icon("chevron")}</div></button></div></div>`;
         const plusGroup = `<div class="grp">${sectionHead("Cardinal Plus")}<div class="list">
-            <button class="item clickable" id="open-update"><div class="ic tint-brand">${icon("refresh")}</div><div class="body"><div class="t">Обновление</div><div class="s" id="upd-sub">Проверить, есть ли новая версия</div></div><div class="chev">${icon("chevron")}</div></button></div></div>`;
+            <button class="item clickable" id="open-update"><div class="ic tint-brand">${icon("refresh")}</div><div class="body"><div class="t">Обновление</div><div class="s" id="upd-sub">Проверить, есть ли новая версия</div></div><div class="chev">${icon("chevron")}</div></button>
+            <button class="item clickable" id="open-restart"><div class="ic tint-red">${icon("power")}</div><div class="body"><div class="t">Рестарт</div><div class="s">Перезапустить Cardinal — около 30 секунд</div></div><div class="chev">${icon("chevron")}</div></button></div></div>`;
         const dataGroup = desk ? `<div class="grp">${sectionHead("Данные")}<div class="list">
             <button class="item clickable" id="open-backup"><div class="ic tint-green">${icon("shield")}</div><div class="body"><div class="t">Резервная копия</div><div class="s">Сохранить всё одним файлом или восстановить</div></div><div class="chev">${icon("chevron")}</div></button>
             <button class="item clickable" id="open-audit"><div class="ic tint-gray">${icon("history")}</div><div class="body"><div class="t">Журнал действий</div><div class="s">Что и когда менялось в приложении</div></div><div class="chev">${icon("chevron")}</div></button></div></div>` : "";
@@ -2570,6 +2594,7 @@
             (desk ? `<div class="settings-cols">${viewGroup()}${tgGroup}${groups}${dataGroup}${plusGroup}</div>${note}` : viewGroup() + tgGroup + groups + plusGroup + note));
         $("open-notif").addEventListener("click", openNotifications);
         $("open-update").addEventListener("click", updateSheet);
+        $("open-restart").addEventListener("click", restartSheet);
         api("/api/plus/update").then((u) => {
             const s = $("upd-sub");
             if (!s) return;
@@ -2658,9 +2683,10 @@
         sh.querySelectorAll("[data-action]").forEach((b) => b.addEventListener("click", async () => {
             b.disabled = true;
             try {
+                if (b.dataset.action === "ticket_now" && !(await confirmDialog("Отправить в поддержку FunPay обращение по неподтверждённым заказам? По каждому заказу пишем только один раз."))) return;
                 const r = await api("/api/automation/action", { method: "POST", body: { action: b.dataset.action } });
                 notify("success");
-                toast(r.sent ? "Отчёт отправлен в Telegram" : "Отчёт собран, но в боте нет авторизованных пользователей");
+                toast(r.message || (r.sent ? "Отчёт отправлен в Telegram" : "Отчёт собран, но в боте нет авторизованных пользователей"));
             } catch (e) { toast(e.message, "err"); notify("error"); }
             finally { b.disabled = false; }
         }));

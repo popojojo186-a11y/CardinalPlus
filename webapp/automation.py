@@ -1,6 +1,7 @@
 """
 Автоматизация Cardinal+ (работает в фоне, пока запущен Cardinal):
 - напоминание подтвердить заказ — покупателю, который давно оплатил, но не подтвердил выполнение;
+- тикет в поддержку — попросить FunPay подтвердить заказы, которые покупатели забыли подтвердить;
 - отчёт за день — каждый вечер в Telegram: заказы, выручка, баланс, склад.
 
 Настройки хранятся в storage/cache/webapp_automation.json (не в конфиге Cardinal),
@@ -30,6 +31,12 @@ DEFAULTS = {
                            "на странице заказа: $order_link\nСпасибо за покупку! 🙂",
     "confirmReminderHours": "6",
     "confirmReminderRepeat": "24",
+    "autoTicket": False,
+    "autoTicketText": "Здравствуйте! Покупатели не подтверждают выполненные заказы: $orders. "
+                      "Все заказы выполнены, прошу подтвердить их. Спасибо!",
+    "autoTicketHours": "24",
+    "autoTicketMax": "5",
+    "autoTicketEvery": "6",
     "dailyReport": False,
     "dailyReportTime": "23:00",
     # контроль и уведомления (webapp/guard.py, inbox.py, reviews.py)
@@ -43,7 +50,10 @@ DEFAULTS = {
     "quietTo": "08:00",
     "quietMode": "silent",
 }
-NUMBERS = {"waitReplyMinutes": (1, 720, "минут"), "watchdogMinutes": (2, 120, "минут")}
+NUMBERS = {"waitReplyMinutes": (1, 720, "минут"), "watchdogMinutes": (2, 120, "минут"),
+           "autoTicketHours": (24, 720, "часов"), "autoTicketMax": (1, 20, "заказов"), "autoTicketEvery": (1, 72, "часов")}
+TICKET_PAGES = 10      # сколько страниц продаж просматривать в поисках неподтверждённых заказов
+TICKET_KEEP = 30       # дней помним, по каким заказам уже писали в поддержку
 REMIND_CHECK = 600     # сек: как часто проверять неподтверждённые заказы
 REMIND_MAX_AGE = 72    # ч: старше этого не напоминаем (скорее всего, спор или ручная выдача)
 REMIND_PER_CHECK = 5   # не больше 5 напоминаний за одну проверку
@@ -60,7 +70,9 @@ class AutomationService:
         self._lock = threading.RLock()
         data = self._load()
         self.settings = {**DEFAULTS, **{k: v for k, v in data.get("settings", {}).items() if k in DEFAULTS}}
-        self.state = {"reminded": dict(data.get("reminded") or {}), "report_sent": data.get("report_sent")}
+        self.state = {"reminded": dict(data.get("reminded") or {}), "report_sent": data.get("report_sent"),
+                      "ticketed": dict(data.get("ticketed") or {}), "ticket_checked": data.get("ticket_checked") or 0,
+                      "ticket_error_told": data.get("ticket_error_told") or 0}
         self._started = False
         self._last_remind_check = 0.0
 
@@ -79,6 +91,8 @@ class AutomationService:
             # старые отметки о напоминаниях больше не нужны
             cutoff = time.time() - 14 * 86400
             self.state["reminded"] = {k: v for k, v in self.state["reminded"].items() if v.get("last", 0) > cutoff}
+            keep = time.time() - TICKET_KEEP * 86400
+            self.state["ticketed"] = {k: v for k, v in self.state["ticketed"].items() if v > keep}
             data = {"settings": self.settings, **self.state}
             try:
                 os.makedirs(os.path.dirname(PATH), exist_ok=True)
@@ -133,6 +147,13 @@ class AutomationService:
             if not m:
                 raise ValueError("Время в формате ЧЧ:ММ, например 23:00.")
             value = f"{int(m.group(1)):02d}:{m.group(2)}"
+        elif key == "autoTicketText":
+            if not value:
+                raise ValueError("Текст обращения не может быть пустым.")
+            if "$orders" not in value:
+                raise ValueError("Оставьте в тексте $orders — туда подставятся номера заказов.")
+            if len(value) > 1500:
+                raise ValueError("Слишком длинный текст (максимум 1500 символов).")
         elif key == "confirmReminderText":
             if not value:
                 raise ValueError("Текст напоминания не может быть пустым.")
@@ -164,6 +185,9 @@ class AutomationService:
                 if self.flag("confirmReminder") and time.time() - self._last_remind_check > REMIND_CHECK:
                     self._last_remind_check = time.time()
                     self.check_reminders()
+                if self.flag("autoTicket") and \
+                        time.time() - float(self.state.get("ticket_checked") or 0) > self._num("autoTicketEvery", 6) * 3600:
+                    self.check_tickets()
             except Exception:
                 logger.debug("TRACEBACK", exc_info=True)
             time.sleep(30)
@@ -224,6 +248,83 @@ class AutomationService:
         else:
             logger.warning(f"Mini App: не удалось напомнить о заказе #{order.id}")
         return ok
+
+    # ---------- тикет в поддержку: «покупатель забыл подтвердить заказ» ----------
+    def _num(self, key: str, default: int) -> int:
+        try:
+            return int(float(str(self.get(key)).replace(",", ".")))
+        except (TypeError, ValueError):
+            return default
+
+    def ticket_candidates(self) -> list:
+        """Оплаченные, но не подтверждённые заказы старше N часов, по которым ещё не писали в поддержку (старые — первыми)."""
+        hours = self._num("autoTicketHours", 24)
+        now = datetime.datetime.now()
+        found, start, pages = [], None, 0
+        while pages < TICKET_PAGES:
+            next_start, orders, *_ = self.c.account.get_sales(start_from=start, state="paid")
+            pages += 1
+            for o in orders:
+                status = getattr(getattr(o, "status", None), "name", "").lower()
+                if status != "paid" or not o.date or str(o.id) in self.state["ticketed"]:
+                    continue
+                if (now - o.date).total_seconds() >= hours * 3600:
+                    found.append(o)
+            if not next_start:
+                break
+            start = next_start
+            time.sleep(1)
+        found.sort(key=lambda o: o.date)
+        return found
+
+    def check_tickets(self, manual: bool = False) -> dict:
+        """Отправить один тикет с самыми старыми неподтверждёнными заказами. Повторно по тем же заказам не пишем."""
+        from webapp import support_ticket
+        with self._lock:
+            self.state["ticket_checked"] = time.time()
+        self._save()
+        hours = self._num("autoTicketHours", 24)
+        try:
+            orders = self.ticket_candidates()[:self._num("autoTicketMax", 5)]
+        except Exception:
+            logger.debug("TRACEBACK", exc_info=True)
+            if manual:
+                raise ValueError("FunPay не отдал список заказов — попробуйте через минуту.")
+            return {"sent": []}
+        if not orders:
+            return {"sent": [], "message": f"Неподтверждённых заказов старше {hours} ч нет — писать в поддержку не о чем."}
+        ids = [str(o.id) for o in orders]
+        text = str(self.get("autoTicketText")).replace("$orders", ", ".join("#" + i for i in ids))
+        try:
+            url = support_ticket.send_not_confirmed(self.c.account, self.c.account.username, ids, text)
+        except support_ticket.TicketError as e:
+            logger.warning(f"Mini App: тикет в поддержку не отправлен — {e}")
+            if manual:
+                raise ValueError(str(e))
+            if time.time() - float(self.state.get("ticket_error_told") or 0) > 12 * 3600:
+                with self._lock:
+                    self.state["ticket_error_told"] = time.time()
+                self._save()
+                self._tell(f"⚠️ <b>Тикет в поддержку не отправлен</b>\n{html.escape(str(e))}")
+            return {"sent": [], "error": str(e)}
+        with self._lock:
+            for i in ids:
+                self.state["ticketed"][i] = time.time()
+        self._save()
+        logger.info(f"Mini App: тикет в поддержку FunPay — попросил подтвердить заказы {', '.join(ids)}")
+        word = "заказ" if len(ids) == 1 else "заказа" if len(ids) < 5 else "заказов"
+        link = f'\n<a href="{html.escape(url)}">Открыть обращение</a>' if url else ""
+        self._tell(f"📨 <b>Тикет в поддержку FunPay</b>\nПопросил подтвердить {len(ids)} {word}: "
+                   + ", ".join(f"#{html.escape(i)}" for i in ids) + link)
+        return {"sent": ids, "url": url, "message": f"Тикет отправлен: {', '.join('#' + i for i in ids)}"}
+
+    def _tell(self, text: str) -> None:
+        tg = getattr(self.c, "telegram", None)
+        for user_id in (list(getattr(tg, "authorized_users", {}) or {}) if tg else []):
+            try:
+                tg.bot.send_message(user_id, text, parse_mode="HTML", disable_web_page_preview=True)
+            except Exception:
+                logger.debug("TRACEBACK", exc_info=True)
 
     # ---------- отчёт за день ----------
     def build_report(self) -> str:

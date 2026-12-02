@@ -61,6 +61,7 @@ CORE_TOGGLES = [
         ("Greetings", "onlyNewChats", "Только новые чаты", "Приветствовать только тех, кто пишет впервые"),
         ("OrderConfirm", "sendReply", "Ответ на подтверждение", "Сообщение после подтверждения заказа"),
         ("CardinalPlus", "confirmReminder", "Напоминание подтвердить заказ", "Если покупатель долго не подтверждает заказ"),
+        ("CardinalPlus", "autoTicket", "Тикет в поддержку", "Попросить FunPay подтвердить заказы, которые покупатели забыли подтвердить"),
         ("FunPay", "keepSentMessagesUnread", "Не читать чаты", "Оставлять сообщения непрочитанными"),
         ("FunPay", "oldMsgGetMode", "Старый режим сообщений", "Получение сообщений через чаты"),
     ]),
@@ -112,6 +113,18 @@ CORE_TEXTS = {
         {"option": "confirmReminderHours", "type": "number", "label": "Через сколько часов после оплаты напомнить", "min": 1},
         {"option": "confirmReminderRepeat", "type": "number", "label": "Напомнить ещё раз через N часов",
          "hint": "0 — напомнить только один раз. Заказы старше 3 дней бот не трогает.", "min": 0},
+    ],
+    ("CardinalPlus", "autoTicket"): [
+        {"option": "autoTicketText", "type": "textarea", "label": "Текст обращения",
+         "hint": "Обращение уходит от вашего имени в поддержку FunPay с темой «Покупатель забыл подтвердить заказ». "
+                 "По каждому заказу — только один раз.",
+         "vars": [("$orders", "номера заказов")]},
+        {"option": "autoTicketHours", "type": "number", "label": "Через сколько часов после оплаты", "min": 24,
+         "hint": "Не раньше чем через сутки — сначала покупателю приходит напоминание (если оно включено)."},
+        {"option": "autoTicketMax", "type": "number", "label": "Сколько заказов в одном обращении, не больше", "min": 1},
+        {"option": "autoTicketEvery", "type": "number", "label": "Проверять раз в N часов", "min": 1,
+         "hint": "Одно обращение за проверку. О каждом отправленном тикете придёт сообщение в Telegram."},
+        {"option": "ticketNow", "type": "button", "label": "Отправить тикет сейчас", "action": "ticket_now"},
     ],
     ("CardinalPlus", "dailyReport"): [
         {"option": "dailyReportTime", "type": "time", "label": "Во сколько присылать",
@@ -411,10 +424,15 @@ class WebApp:
                 }
             lots_total = lots_active = None
             try:
-                if crd.profile is not None:
-                    lots_total = len(crd.profile.get_lots())
-                if crd.curr_profile is not None:
-                    lots_active = len(crd.curr_profile.get_lots())
+                fresh = getattr(self.lots, "_cache", None)   # список с вкладки «Лоты» свежее профиля с запуска Cardinal
+                if fresh and not fresh[1].get("demo"):
+                    lots_total = sum(g["total"] for g in fresh[1]["games"])
+                    lots_active = sum(g["active"] for g in fresh[1]["games"])
+                else:
+                    if crd.profile is not None:
+                        lots_total = len(crd.profile.get_lots())
+                    if crd.curr_profile is not None:
+                        lots_active = len(crd.curr_profile.get_lots())
             except Exception:
                 logger.debug("TRACEBACK", exc_info=True)
 
@@ -836,6 +854,15 @@ class WebApp:
 
         @self.route("POST", "/api/automation/action")
         def automation_action(user, m, q, body):
+            if body.get("action") == "ticket_now":
+                try:
+                    r = self.automation.check_tickets(manual=True)
+                except ValueError as e:
+                    raise ApiError(str(e))
+                except Exception:
+                    logger.debug("TRACEBACK", exc_info=True)
+                    raise ApiError("Не удалось отправить тикет — попробуйте через минуту.")
+                return {"ok": True, "sent": len(r.get("sent") or []), "message": r.get("message"), "url": r.get("url")}
             if body.get("action") != "report_now":
                 raise ApiError("Неизвестное действие.")
             try:

@@ -122,6 +122,8 @@ class Audit:
             name = self.notification_names.get(str(b.get("type")), f"тип {b.get('type')}")
             return "settings", f"Уведомления в Telegram: «{name}» — {'включены' if r.get('value') else 'выключены'}"
         if path == "/api/automation/action":
+            if b.get("action") == "ticket_now":
+                return ("settings", f"Тикет в поддержку: {r.get('message')}") if r.get("sent") else None
             return "settings", "Отчёт за день отправлен вручную"
         if path.startswith("/api/stock/"):
             what = b.get("name") or b.get("title") or ""
