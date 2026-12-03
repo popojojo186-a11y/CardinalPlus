@@ -21,6 +21,7 @@ import tarfile
 import threading
 import time
 from typing import Callable
+from urllib.parse import urlparse
 
 import requests
 
@@ -35,6 +36,40 @@ URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 RATE_LIMIT_RE = re.compile(r"\b429\b|Too Many Requests|Tunnelstore request failed|error code: 1015|"
                            r"invalid UUID length: 0|failed to unmarshal quick Tunnel", re.I)
 RATE_LIMIT_WAITS = (15 * 60, 30 * 60)   # первая пауза 15 минут, следующие — 30
+# Проверка, что адрес туннеля ещё жив. После долгого обрыва интернета Cloudflare удаляет адрес trycloudflare,
+# а cloudflared об этом не узнаёт и продолжает работать с мёртвым адресом — тогда берём новый.
+HEALTH_EVERY = 60          # секунд между проверками
+HEALTH_GRACE = 90          # новый адрес первые полторы минуты не проверяем — он ещё расходится по DNS
+HEALTH_STRIKES = 3         # столько неудачных проверок подряд — и туннель пересоздаётся
+DOH_SERVERS = ("https://cloudflare-dns.com/dns-query", "https://dns.google/resolve")
+
+
+def url_alive(url: str) -> bool | None:
+    """
+    True — адрес работает; False — Cloudflare его уже не знает (домена нет или «туннель не найден», ошибка 530);
+    None — проверить не получилось (нет интернета), тогда ничего не делаем.
+    """
+    host = urlparse(url).hostname
+    known = None
+    for server in DOH_SERVERS:
+        try:
+            r = requests.get(server, params={"name": host, "type": "A"}, headers={"accept": "application/dns-json"},
+                             timeout=10)
+            data = r.json()
+        except (requests.RequestException, ValueError):
+            continue
+        if data.get("Status") == 0 and any(a.get("type") == 1 for a in data.get("Answer") or []):
+            known = True
+            break
+        if data.get("Status") in (0, 3):    # ответ «такого домена нет»
+            return False
+    if known is None:
+        return None
+    try:
+        r = requests.head(url + "/", timeout=15, allow_redirects=False)
+    except requests.RequestException:
+        return None
+    return r.status_code != 530             # 530 — Cloudflare: туннель с таким адресом не подключён
 
 
 def _asset_name() -> tuple[str, str]:
@@ -103,10 +138,42 @@ class CloudflareTunnel:
         self.process: subprocess.Popen | None = None
         self._stopped = False
         self._limited = False   # cloudflared сообщил, что Cloudflare ограничил выдачу туннелей
+        self._url_since = 0.0   # когда получен текущий адрес
         atexit.register(self.stop)
 
     def start(self):
         threading.Thread(target=self._supervise, daemon=True, name="webapp-tunnel").start()
+        threading.Thread(target=self._watch_url, daemon=True, name="webapp-tunnel-health").start()
+
+    def _watch_url(self):
+        """Раз в минуту проверяем адрес; если Cloudflare его удалил — перезапускаем cloudflared ради нового адреса."""
+        strikes, checked = 0, None
+        while not self._stopped:
+            self._sleep(HEALTH_EVERY)
+            url, proc = self.url, self.process
+            if self._stopped or not url or proc is None or proc.poll() is not None                     or time.time() - self._url_since < HEALTH_GRACE:
+                strikes = 0
+                continue
+            if url != checked:
+                strikes, checked = 0, url
+            try:
+                alive = url_alive(url)
+            except Exception:
+                logger.debug("TRACEBACK", exc_info=True)
+                alive = None
+            if alive is False:
+                strikes += 1
+                logger.debug(f"Mini App: адрес {url} не отвечает ({strikes}/{HEALTH_STRIKES}).")
+            elif alive:
+                strikes = 0
+            if strikes >= HEALTH_STRIKES and url == self.url and proc is self.process:
+                strikes = 0
+                logger.warning("Mini App: Cloudflare удалил адрес приложения (так бывает после долгого обрыва интернета). "
+                               "Получаю новый адрес — кнопка в боте обновится сама.")
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
 
     def stop(self):
         self._stopped = True
@@ -181,6 +248,7 @@ class CloudflareTunnel:
             # Адрес отдаём дальше только когда туннель реально подключился к Cloudflare.
             if pending_url and pending_url != self.url and "Registered tunnel connection" in line:
                 self.url = pending_url
+                self._url_since = time.time()
                 logger.info(f"Mini App: туннель подключён, адрес {self.url}")
                 try:
                     self.on_url(self.url)

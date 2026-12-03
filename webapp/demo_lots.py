@@ -89,6 +89,9 @@ class DemoAccount:
                 return
             if int(lot_fields.lot_id) not in self.lots:
                 raise ValueError("лот удалён")
+            if lot_fields.fields.get("deleted") == "1":   # кнопка «Удалить» в редакторе FunPay
+                self.lots.pop(int(lot_fields.lot_id))
+                return
             l = self.lots[int(lot_fields.lot_id)]
             if lot_fields.price is not None:
                 l["price"] = float(lot_fields.price)

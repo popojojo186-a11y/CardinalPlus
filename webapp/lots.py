@@ -285,22 +285,66 @@ class LotsService:
 
     # ---------- удаление ----------
     def _delete(self, lot_id: int) -> None:
-        """Удаляет лот на FunPay (как кнопка «Удалить» в редакторе). Вызывать под _funpay_lock."""
+        """
+        Удаляет лот на FunPay. Вызывать под _funpay_lock.
+        Делаем как браузер: берём всю форму лота из редактора и отправляем её с пометкой deleted=1.
+        Потом проверяем по списку лотов раздела, что лот правда пропал; если нет — пробуем короткий способ FunPayAPI.
+        """
         acc = self._acc()
+        sub_id = self._sub_of(lot_id)
         last_error = None
-        for attempt in range(3):
-            try:
-                acc.delete_lot(lot_id)
-                break
-            except Exception as e:
-                last_error = e
-                logger.debug("TRACEBACK", exc_info=True)
-                if e.__class__.__name__ in ("LotParsingError", "LotSavingError"):
-                    raise LotsError(_error_text(e).replace("FunPay не принял изменения", "FunPay не дал удалить лот"))
-                time.sleep(1.5)
-        else:
+        for way in ("form", "short"):
+            for attempt in range(3):
+                try:
+                    if way == "form":
+                        lf = acc.get_lot_fields(lot_id)
+                        lf.edit_fields({"deleted": "1"})
+                        acc.save_lot(lf)
+                    else:
+                        acc.delete_lot(lot_id)
+                    last_error = None
+                    break
+                except Exception as e:
+                    last_error = e
+                    logger.debug("TRACEBACK", exc_info=True)
+                    if e.__class__.__name__ in ("LotParsingError", "LotSavingError"):
+                        break                       # FunPay ответил отказом — повторять так же бессмысленно
+                    time.sleep(1.5)
+            gone = self._is_gone(acc, lot_id, sub_id)
+            if gone:
+                self._forget(lot_id)
+                logger.info(f"Mini App: лот {lot_id} удалён ({'форма редактора' if way == 'form' else 'короткий запрос'}).")
+                return
+            if gone is None and last_error is None:
+                # проверить не удалось (FunPay не ответил), но FunPay принял запрос без ошибок — считаем удалённым
+                self._forget(lot_id)
+                return
+            logger.warning(f"Mini App: лот {lot_id} не удалился способом «{way}»"
+                           + (f": {_error_text(last_error)}" if last_error else " (FunPay ответил «ок», но лот на месте)."))
+        if last_error is not None and last_error.__class__.__name__ in ("LotParsingError", "LotSavingError"):
+            raise LotsError(_error_text(last_error).replace("FunPay не принял изменения", "FunPay не дал удалить лот"))
+        if last_error is not None:
             raise LotsError(_error_text(last_error))
-        self._forget(lot_id)
+        raise LotsError("FunPay не удалил лот. Удалите его на сайте FunPay: «Редактировать» → «Удалить».")
+
+    def _sub_of(self, lot_id: int) -> int | None:
+        with self._lock:
+            if self._cache:
+                for g in self._cache[1]["games"]:
+                    for s in g["subcategories"]:
+                        if any(l["id"] == lot_id for l in s["lots"]):
+                            return s["id"]
+        return None
+
+    def _is_gone(self, acc, lot_id: int, sub_id: int | None) -> bool | None:
+        """True — лота больше нет в списке своих лотов раздела, False — он там, None — проверить не удалось."""
+        if sub_id is None:
+            return None
+        try:
+            return all(int(l.id) != lot_id for l in acc.get_my_subcategory_lots(sub_id))
+        except Exception:
+            logger.debug("TRACEBACK", exc_info=True)
+            return None
 
     def _forget(self, lot_id: int) -> None:
         """Убрать удалённый лот из памяти и из списка, чтобы он сразу пропал в приложении."""
