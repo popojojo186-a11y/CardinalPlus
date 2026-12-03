@@ -100,7 +100,12 @@ class Audit:
         m = re.fullmatch(r"/api/lots/(\d+)/copy", path)
         if m:
             return "lots", f"Копия лота №{m.group(1)} ({'включена' if b.get('active') else 'выключена'})"
+        m = re.fullmatch(r"/api/lots/(\d+)/delete", path)
+        if m:
+            return "lots", f"Удалён лот №{m.group(1)}"
         if path == "/api/lots/bulk":
+            if (b.get("op") or {}).get("kind") == "delete":
+                return "lots", f"Удаление лотов: {len(b.get('ids') or [])} шт."
             return "lots", f"Массовое изменение лотов: {len(b.get('ids') or [])} шт."
         if path == "/api/lots/demo":
             return "lots", f"Демо-режим лотов {'включён' if b.get('enabled') else 'выключен'}"

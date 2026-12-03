@@ -373,6 +373,24 @@ svg.i { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor;
 .lot .price { margin-left: 4px; }
 .lot .t .txt { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.3; }
 .lot.off .t, .lot.off .price { opacity: .5; }
+/* выбор лотов галочками */
+.lot-cb { width: 20px; height: 20px; margin: 0; accent-color: var(--brand); cursor: pointer; flex: none; }
+.sel-box { display: grid; place-items: center; flex: none; padding: 2px 2px 2px 0; cursor: pointer; }
+.game-h .sel-box { padding: 0 2px 0 6px; }
+.sel-sub { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.sel-sub .lot-cb { width: 17px; height: 17px; }
+.lot.picked { background: color-mix(in srgb, var(--brand) 7%, var(--surface)); }
+.selbar { position: sticky; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 9; margin-top: 14px; display: flex; align-items: center; gap: 10px;
+    padding: 10px 10px 10px 16px; border-radius: 18px; background: var(--tabbar); backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px);
+    box-shadow: 0 10px 30px -8px rgba(0, 0, 0, .25), 0 0 0 1px var(--line); }
+.selbar .sel-info { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 14px; }
+.selbar .sel-info b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.selbar .sel-info span { color: var(--text-2); }
+.sel-link { color: var(--brand); font-weight: 620; font-size: 13.5px; padding: 0; }
+.selbar .sel-acts { display: flex; gap: 8px; flex: none; }
+body.lots-select .tabbar { display: none; }
+body.lots-select .view { padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
+@media (max-width: 420px) { .selbar { flex-wrap: wrap; } .selbar .sel-acts { width: 100%; } .selbar .sel-acts .btn-sm { flex: 1; justify-content: center; } }
 .add-sub { margin-top: 18px; padding: 12px 14px; border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow); }
 .add-sub summary { cursor: pointer; color: var(--text-2); font-size: 13.5px; font-weight: 560; }
 .btn[disabled] { cursor: default; }

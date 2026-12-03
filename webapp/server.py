@@ -690,6 +690,12 @@ class WebApp:
             logger.info(f"Mini App: {user['id']} изменил лот {m['lot_id']}: цена {result['price']}, активен {result['active']}")
             return result
 
+        @self.route("POST", r"/api/lots/(?P<lot_id>\d+)/delete")
+        def lot_delete(user, m, q, body):
+            result = lots_call(self.lots.delete_one, int(m["lot_id"]))
+            logger.info(f"Mini App: {user['id']} удалил лот {m['lot_id']}")
+            return result
+
         @self.route("POST", "/api/lots/bulk")
         def lots_bulk(user, m, q, body):
             ids = body.get("ids") or []

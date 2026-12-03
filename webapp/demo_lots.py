@@ -87,7 +87,14 @@ class DemoAccount:
                 self.lots[new_id] = {"sub": int(sub), "title": lot_fields.title_ru or "Новый лот",
                                      "price": float(lot_fields.price or 1), "amount": None, "active": bool(lot_fields.active)}
                 return
+            if int(lot_fields.lot_id) not in self.lots:
+                raise ValueError("лот удалён")
             l = self.lots[int(lot_fields.lot_id)]
             if lot_fields.price is not None:
                 l["price"] = float(lot_fields.price)
             l["active"] = bool(lot_fields.active)
+
+    def delete_lot(self, lot_id: int) -> None:
+        time.sleep(DELAY)
+        with self._lock:
+            self.lots.pop(int(lot_id), None)

@@ -264,6 +264,7 @@
     const state = { account: null, uptime: 0, paid: 0, version: "", lastDash: null };
     let booted = false;
     let currentTab = "home";
+    let lotsSel = null;   // «Лоты», режим выбора: Set id выбранных лотов (null — режим выключен)
     let stack = [];
     let renderId = 0;
 
@@ -329,6 +330,7 @@
     });
 
     function setTab(tab) {
+        if (tab !== currentTab) lotsSel = null;   // ушли с «Лотов» — режим выбора выключаем
         currentTab = tab;
         stack = [];
         document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
@@ -356,7 +358,7 @@
     function render(refresh = false) {
         const id = ++renderId;
         stopChatTimers();
-        document.body.classList.remove("chat-open");
+        document.body.classList.remove("chat-open", "lots-select");
         charts.length = 0;
         removeAzIndex();
         if (!refresh) window.scrollTo(0, 0);
@@ -3377,7 +3379,11 @@
         const games = d.games;
         const flat = allLots(games);
         const activeCnt = flat.filter((l) => l.active).length;
-        const right = `<div style="display:flex;gap:8px">${flat.length ? `<button class="btn-sm primary" id="bulk-all">${icon("coins")}Цены<span class="hide-xs">&nbsp;у всех</span></button>` : ""}<button class="btn-sm" id="lots-sched" title="Расписание: включать и выключать лоты по времени">${icon("clock")}${isDesktop() ? "<span>Расписание</span>" : ""}</button><button class="icon-btn" id="lots-reload" aria-label="Обновить">${icon("refresh")}</button></div>`;
+        if (lotsSel) { const ids = new Set(flat.map((l) => l.id)); [...lotsSel].forEach((id) => { if (!ids.has(id)) lotsSel.delete(id); }); }
+        document.body.classList.toggle("lots-select", !!lotsSel && !!flat.length);
+        const selBtn = flat.length ? (lotsSel ? `<button class="btn-sm primary" id="sel-done">${icon("check")}Готово</button>`
+            : `<button class="btn-sm" id="sel-on" title="Выбрать лоты галочками: поменять цены, включить, выключить или удалить">${icon("check")}Выбрать</button>`) : "";
+        const right = `<div style="display:flex;gap:8px">${selBtn}${flat.length && !lotsSel && isDesktop() ? `<button class="btn-sm primary" id="bulk-all" title="Изменить цены у всех лотов">${icon("coins")}Цены у всех</button>` : ""}<button class="btn-sm" id="lots-sched" title="Расписание: включать и выключать лоты по времени">${icon("clock")}${isDesktop() ? "<span>Расписание</span>" : ""}</button><button class="icon-btn" id="lots-reload" aria-label="Обновить">${icon("refresh")}</button></div>`;
         const sub = flat.length ? `${flat.length} ${plural(flat.length, "лот", "лота", "лотов")} в ${games.length} ${plural(games.length, "игре", "играх", "играх")} · активно ${activeCnt}` : "";
 
         const demoBanner = d.demo ? `
@@ -3402,38 +3408,72 @@
             </div>
             ${d.errors.length ? `<div class="note" style="margin:-4px 6px 12px">Не загрузилось: ${esc(d.errors.join(", "))}</div>` : ""}
             <div id="lots-list"></div>
-            ${d.demo ? "" : addSubBlock()}`);
+            ${lotsSel ? `<div class="selbar" id="selbar">
+                <div class="sel-info"><b id="sel-n">0</b><span id="sel-w">выбрано</span><button class="sel-link" id="sel-all">Выбрать все</button></div>
+                <div class="sel-acts"><button class="btn-sm primary" id="sel-bulk">${icon("coins")}Цены, вкл/выкл</button>
+                    <button class="btn-sm danger-sm" id="sel-del">${icon("trash")}<span class="hide-xs">Удалить</span></button></div>
+            </div>` : ""}
+            ${d.demo || lotsSel ? "" : addSubBlock()}`);
 
         const listEl = $("lots-list");
+        let visible = [];   // id лотов, которые сейчас видны (с учётом поиска и фильтра)
+        const cb = (attrs, on) => `<input type="checkbox" class="lot-cb" ${attrs} ${on ? "checked" : ""} aria-label="Выбрать">`;
+        // галочки игр и разделов: все выбраны / часть / ничего
+        const syncSel = () => {
+            if (!lotsSel) return;
+            listEl.querySelectorAll("[data-sel]").forEach((i) => {
+                i.checked = lotsSel.has(+i.dataset.sel);
+                i.closest(".lot").classList.toggle("picked", i.checked);
+            });
+            listEl.querySelectorAll("[data-sel-group]").forEach((i) => {
+                const ids = i.dataset.selGroup.split(",").map(Number);
+                const n = ids.filter((id) => lotsSel.has(id)).length;
+                i.checked = n === ids.length; i.indeterminate = n > 0 && n < ids.length;
+            });
+            const n = lotsSel.size, nEl = $("sel-n");
+            if (!nEl) return;
+            nEl.textContent = n;
+            $("sel-w").textContent = plural(n, "лот выбран", "лота выбрано", "лотов выбрано");
+            const allOn = visible.length && visible.every((id) => lotsSel.has(id));
+            $("sel-all").textContent = allOn ? "Снять все" : "Выбрать все";
+            ["sel-bulk", "sel-del"].forEach((id) => { $(id).disabled = !n; $(id).style.opacity = n ? 1 : .45; });
+        };
         const draw = () => {
             const q = lotsQuery.trim().toLowerCase();
             const match = (l, g) => (!lotsFilter || (lotsFilter === "on") === l.active) &&
                 (!q || [l.title, g.name, l.server, l.side].some((x) => String(x || "").toLowerCase().includes(q)));
+            visible = [];
             const html = games.map((g) => {
                 const subs = g.subcategories.map((s) => ({ ...s, lots: s.lots.filter((l) => match(l, g)) })).filter((s) => s.lots.length);
                 if (!subs.length) return "";
+                const gIds = subs.flatMap((s) => s.lots.map((l) => l.id));
+                visible.push(...gIds);
                 const collapsed = collapsedGames.has(g.id) && !q;
                 return `
                     <div class="game ${collapsed ? "collapsed" : ""}" data-game="${g.id}">
                         <div class="game-h">
+                            ${lotsSel ? `<label class="sel-box" title="Выбрать все лоты ${esc(g.name)}">${cb(`data-sel-group="${gIds.join(",")}"`, false)}</label>` : ""}
                             <button class="game-t" data-collapse="${g.id}">
                                 <div class="g-ic" style="background:${gameGradient(g.name)}">${esc((g.name || "?")[0].toUpperCase())}</div>
                                 <div style="min-width:0;flex:1"><div class="t">${esc(g.name)}</div><div class="s">активно ${g.active} из ${g.total}</div></div>
                                 <span class="chev rot">${icon("chevron")}</span>
                             </button>
-                            <button class="btn-sm" data-bulk-game="${g.id}">${icon("coins")}Цены</button>
+                            ${lotsSel ? "" : `<button class="btn-sm" data-bulk-game="${g.id}">${icon("coins")}Цены</button>`}
                         </div>
                         <div class="game-b">
                             ${subs.map((s) => `
-                                ${g.subcategories.length > 1 || s.name ? `<div class="sub-l">${esc(s.name)}</div>` : ""}
+                                ${g.subcategories.length > 1 || s.name ? (lotsSel && subs.length > 1
+                                    ? `<label class="sub-l sel-sub">${cb(`data-sel-group="${s.lots.map((l) => l.id).join(",")}"`, false)}${esc(s.name)}</label>`
+                                    : `<div class="sub-l">${esc(s.name)}</div>`) : ""}
                                 <div class="list">${s.lots.map((l) => `
                                     <div class="item clickable lot ${l.active ? "" : "off"}" data-lot="${l.id}" role="button">
+                                        ${lotsSel ? `<span class="sel-box">${cb(`data-sel="${l.id}"`, lotsSel.has(l.id))}</span>` : ""}
                                         <div class="body">
                                             <div class="t"><span class="txt">${esc(l.title)}</span></div>
                                             ${lotMeta(l) ? `<div class="s">${esc(lotMeta(l))}</div>` : ""}
                                         </div>
                                         <div class="price tnum">${money(l.price, l.currency)}</div>
-                                        <span data-stop>${sw(`data-lot-active="${l.id}"`, l.active)}</span>
+                                        ${lotsSel ? "" : `<span data-stop>${sw(`data-lot-active="${l.id}"`, l.active)}</span>`}
                                     </div>`).join("")}
                                 </div>`).join("")}
                         </div>
@@ -3441,6 +3481,15 @@
             }).join("");
             listEl.innerHTML = html || emptyBox("search", "Ничего не нашлось", "Попробуйте другой запрос или фильтр");
             buildAzIndex(listEl);
+            if (lotsSel) {
+                listEl.querySelectorAll("[data-sel-group]").forEach((i) => i.addEventListener("change", () => {
+                    const ids = i.dataset.selGroup.split(",").map(Number);
+                    const all = ids.every((id) => lotsSel.has(id));
+                    ids.forEach((id) => all ? lotsSel.delete(id) : lotsSel.add(id));
+                    haptic("light"); syncSel();
+                }));
+                syncSel();
+            }
 
             listEl.querySelectorAll("[data-collapse]").forEach((b) => b.addEventListener("click", () => {
                 const id = +b.dataset.collapse;
@@ -3454,7 +3503,14 @@
             }));
             listEl.querySelectorAll("[data-lot]").forEach((el) => el.addEventListener("click", (e) => {
                 if (e.target.closest("[data-stop]")) return;
+                if (lotsSel) {   // режим выбора: нажатие по лоту ставит или снимает галочку
+                    const id = +el.dataset.lot;
+                    if (lotsSel.has(id)) lotsSel.delete(id); else lotsSel.add(id);
+                    haptic("light"); syncSel();
+                    return;
+                }
                 openLotSheet(flat.find((l) => l.id === +el.dataset.lot), (upd) => {
+                    if (upd.deleted) { renderLots(null, alive, "silent"); return; }
                     if (upd.price != null) { renderLots(null, alive, "silent"); return; }  // цена на витрине пересчитается FunPay
                     const l = findLot(games, upd.id);
                     if (l) l.active = upd.active ?? l.active;
@@ -3491,6 +3547,39 @@
         $("lq").addEventListener("input", (e) => { lotsQuery = e.target.value; draw(); });
         const ba = $("bulk-all");
         if (ba) ba.addEventListener("click", () => openBulk({ title: "Все игры", lots: flat }, () => renderLots(null, alive, "silent")));
+        // режим выбора
+        const so = $("sel-on");
+        if (so) so.addEventListener("click", () => { haptic(); lotsSel = new Set(); renderLots(null, alive); });
+        const sd = $("sel-done");
+        if (sd) sd.addEventListener("click", () => { haptic(); lotsSel = null; document.body.classList.remove("lots-select"); renderLots(null, alive); });
+        const sall = $("sel-all");
+        if (sall) sall.addEventListener("click", () => {
+            const allOn = visible.length && visible.every((id) => lotsSel.has(id));
+            visible.forEach((id) => allOn ? lotsSel.delete(id) : lotsSel.add(id));
+            haptic("light"); syncSel();
+        });
+        const picked = () => flat.filter((l) => lotsSel && lotsSel.has(l.id));
+        const sb = $("sel-bulk");
+        if (sb) sb.addEventListener("click", () => {
+            const lots = picked();
+            if (!lots.length) return;
+            const gamesN = new Set(lots.map((l) => l.gameId)).size;
+            openBulk({ title: gamesN === 1 ? `${lots[0].game}: выбранные` : `Выбранные в ${gamesN} ${plural(gamesN, "игре", "играх", "играх")}`, lots },
+                () => renderLots(null, alive, "silent"));
+        });
+        const sdel = $("sel-del");
+        if (sdel) sdel.addEventListener("click", async () => {
+            const lots = picked();
+            if (!lots.length) return;
+            const n = lots.length;
+            const names = lots.slice(0, 3).map((l) => `• ${l.title.slice(0, 60)}`).join("\n") + (n > 3 ? `\n…и ещё ${n - 3}` : "");
+            if (!(await confirmDialog(`Удалить ${n} ${plural(n, "лот", "лота", "лотов")} с FunPay навсегда?\n\n${names}\n\nВернуть их будет нельзя.`))) return;
+            let job;
+            try { job = (await api("/api/lots/bulk", { method: "POST", body: { ids: lots.map((l) => l.id), op: { kind: "delete" } } })).job; }
+            catch (e) { toast(e.message, "err"); notify("error"); return; }
+            const sh = openSheet(`<div class="detail" id="bulk"></div>`);
+            runBulkProgress(sh, job, { title: "Удаление", lots }, () => renderLots(null, alive, "silent"), true);   // не удалённые останутся выбранными
+        });
         bindLotsCommon(alive);
     }
 
@@ -3653,6 +3742,7 @@
                 <button class="btn secondary" id="ls-open">${icon("external")}Открыть лот на FunPay</button>
                 <button class="btn secondary" id="ls-edit">${icon("pencil")}Полный редактор на FunPay</button>
                 <button class="btn secondary" id="ls-copy">${icon("layers")}Сделать копию лота</button>
+                <button class="btn danger" id="ls-del" style="margin-top:8px">${icon("trash")}<span>Удалить лот</span></button>
             </div>`;
         const act = box.querySelector("#ls-active");
         act.addEventListener("change", async () => {
@@ -3679,6 +3769,21 @@
         });
         box.querySelector("#ls-open").addEventListener("click", () => openLink(lot.link));
         box.querySelector("#ls-edit").addEventListener("click", () => openLink(lot.edit_link));
+        box.querySelector("#ls-del").addEventListener("click", async (e) => {
+            const btn = e.currentTarget;
+            if (!(await confirmDialog(`Удалить лот «${(d.title || lot.title).slice(0, 80)}» с FunPay навсегда? Вернуть его будет нельзя.`))) return;
+            btn.disabled = true;
+            btn.querySelector("span").textContent = "Удаляю…";
+            try {
+                await api(`/api/lots/${lot.id}/delete`, { method: "POST" });
+                notify("success"); toast("Лот удалён");
+                closeSheet();
+                onChange({ id: lot.id, deleted: true });
+            } catch (err) {
+                toast(err.message, "err"); notify("error");
+                btn.disabled = false; btn.querySelector("span").textContent = "Удалить лот";
+            }
+        });
         box.querySelector("#ls-copy").addEventListener("click", () => {
             closeSheet(true);
             copyLotSheet(lot, () => { lotsData = null; if (currentTab === "lots" && !stack.length) render(true); });
@@ -3806,12 +3911,12 @@
         });
     }
 
-    async function runBulkProgress(sh, jobId, scope, onDone) {
+    async function runBulkProgress(sh, jobId, scope, onDone, deleting = false) {
         const box = sh.querySelector("#bulk");
         const titleOf = (id) => (scope.lots.find((l) => l.id === id) || {}).title || `Лот ${id}`;
         box.innerHTML = `
-            <div class="head"><div class="ic tint-brand" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon("refresh")}</div>
-                <div style="flex:1"><div class="title" id="p-title">Применяю изменения…</div><div class="sub" id="p-sub">Не закрывайте Cardinal. Окно можно закрыть — работа продолжится.</div></div></div>
+            <div class="head"><div class="ic tint-brand" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon(deleting ? "trash" : "refresh")}</div>
+                <div style="flex:1"><div class="title" id="p-title">${deleting ? "Удаляю лоты…" : "Применяю изменения…"}</div><div class="sub" id="p-sub">Не закрывайте Cardinal. Окно можно закрыть — работа продолжится.</div></div></div>
             <div class="share"><div class="top"><span id="p-cnt">0 из ?</span><b id="p-pct">0%</b></div><div class="track"><i id="p-bar" style="width:0%"></i></div></div>
             <div class="list" id="p-res" style="margin-top:14px"></div>
             <div style="margin-top:14px"><button class="btn secondary" id="p-close">Закрыть</button></div>`;
@@ -3830,7 +3935,7 @@
                 `<div class="item no-icon"><div class="body"><div class="t"><span class="txt">${esc(titleOf(r.id))}</span></div><div class="s" style="color:var(--red)">${esc(r.error)}</div></div></div>`).join("");
             if (j.status === "finished") {
                 box.querySelector("#p-title").textContent = j.failed ? `Готово, с ошибками: ${j.failed}` : "Готово";
-                box.querySelector("#p-sub").textContent = `Успешно изменено: ${j.ok} из ${j.total}`;
+                box.querySelector("#p-sub").textContent = `${deleting ? "Удалено" : "Успешно изменено"}: ${j.ok} из ${j.total}`;
                 notify(j.failed ? "warning" : "success");
                 onDone && onDone();
                 return;

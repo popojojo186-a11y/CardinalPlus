@@ -283,6 +283,44 @@ class LotsService:
         self.invalidate()
         return {"id": lot_id, "old_price": old, "price": new, "active": act}
 
+    # ---------- удаление ----------
+    def _delete(self, lot_id: int) -> None:
+        """Удаляет лот на FunPay (как кнопка «Удалить» в редакторе). Вызывать под _funpay_lock."""
+        acc = self._acc()
+        last_error = None
+        for attempt in range(3):
+            try:
+                acc.delete_lot(lot_id)
+                break
+            except Exception as e:
+                last_error = e
+                logger.debug("TRACEBACK", exc_info=True)
+                if e.__class__.__name__ in ("LotParsingError", "LotSavingError"):
+                    raise LotsError(_error_text(e).replace("FunPay не принял изменения", "FunPay не дал удалить лот"))
+                time.sleep(1.5)
+        else:
+            raise LotsError(_error_text(last_error))
+        self._forget(lot_id)
+
+    def _forget(self, lot_id: int) -> None:
+        """Убрать удалённый лот из памяти и из списка, чтобы он сразу пропал в приложении."""
+        with self._lock:
+            self._my_price.pop(lot_id, None)
+            self._list_price.pop(lot_id, None)
+            if self._cache:
+                for g in self._cache[1]["games"]:
+                    for s in g["subcategories"]:
+                        s["lots"] = [l for l in s["lots"] if l["id"] != lot_id]
+                    g["subcategories"] = [s for s in g["subcategories"] if s["lots"]]
+                    all_lots = [l for s in g["subcategories"] for l in s["lots"]]
+                    g["total"], g["active"] = len(all_lots), sum(1 for l in all_lots if l["active"])
+                self._cache[1]["games"] = [g for g in self._cache[1]["games"] if g["total"]]
+
+    def delete_one(self, lot_id: int) -> dict:
+        with self._funpay_lock:
+            self._delete(lot_id)
+        return {"id": lot_id, "deleted": True}
+
     # ---------- копия лота ----------
     def copy_info(self, lot_id: int) -> dict:
         """Что можно поменять в копии: название и цена."""
@@ -335,7 +373,7 @@ class LotsService:
             raise LotsError(f"За раз можно изменить не больше {MAX_BULK} лотов.")
         if any(j["status"] == "running" for j in self.jobs.values()):
             raise LotsError("Уже идёт другое массовое изменение — дождитесь его окончания.")
-        price_fn, active = build_operation(op)
+        price_fn, active = (None, None) if op.get("kind") == "delete" else build_operation(op)
         job_id = secrets.token_hex(8)
         job = {"id": job_id, "status": "running", "total": len(lot_ids), "done": 0, "ok": 0, "failed": 0,
                "results": [], "started": int(time.time()), "op": op}
@@ -350,8 +388,12 @@ class LotsService:
             for lot_id in lot_ids:
                 item = {"id": lot_id}
                 try:
-                    old, new, act = self._apply(lot_id, price_fn=price_fn, active=active)
-                    item.update(ok=True, old_price=old, price=new, active=act)
+                    if job["op"].get("kind") == "delete":
+                        self._delete(lot_id)
+                        item.update(ok=True, deleted=True)
+                    else:
+                        old, new, act = self._apply(lot_id, price_fn=price_fn, active=active)
+                        item.update(ok=True, old_price=old, price=new, active=act)
                     job["ok"] += 1
                 except Exception as e:
                     item.update(ok=False, error=str(e))
