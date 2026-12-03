@@ -10,5 +10,6 @@
 /build
 /dist
 test.py
-*.zip__pycache__/
+*.zip
+__pycache__/
 *.pyc
