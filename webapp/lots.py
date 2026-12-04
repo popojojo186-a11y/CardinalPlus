@@ -151,6 +151,12 @@ class LotsService:
         with self._lock:
             self._cache = None
 
+    def mark_stale(self) -> None:
+        """Список устарел (например, пришёл заказ): при следующем запросе загрузится заново."""
+        with self._lock:
+            if self._cache:
+                self._cache = (0.0, self._cache[1])
+
     def list(self, refresh: bool = False) -> dict:
         with self._lock:
             cached = self._cache[1] if (not refresh and self._cache and time.time() - self._cache[0] < LIST_TTL) else None

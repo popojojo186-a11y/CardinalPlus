@@ -348,20 +348,36 @@
     }
     if (inTelegram) tg.BackButton.onClick(back);
 
+    // Тихая перерисовка (данные обновились сами): без заглушек, без анимации, на том же месте прокрутки
+    let quiet = null;   // {id, y, first}
     function paint(html) {
+        if (quiet && quiet.id === renderId) {
+            const first = quiet.first;
+            quiet.first = false;
+            if (first && html.includes('class="skeleton')) return;        // заглушку не показываем — старый экран остаётся
+            if (html.includes('class="error-box"')) { quiet = null; return; }   // не вышло обновить — оставляем, что было
+            const y = quiet.y;
+            quiet = null;
+            $view.style.minHeight = $view.offsetHeight + "px";   // пока меняется содержимое, страница не «схлопывается»
+            $view.innerHTML = html;
+            const keep = () => window.scrollTo({ top: y, left: 0, behavior: "instant" });
+            keep();
+            requestAnimationFrame(() => { keep(); $view.style.minHeight = ""; requestAnimationFrame(keep); });
+            return;
+        }
         $view.innerHTML = html;
         $view.classList.remove("screen-in");
         void $view.offsetWidth;
         $view.classList.add("screen-in");
     }
 
-    function render(refresh = false) {
+    function render(refresh = false, soft = false) {
         const id = ++renderId;
         stopChatTimers();
         document.body.classList.remove("chat-open", "lots-select");
         charts.length = 0;
         removeAzIndex();
-        if (!refresh) window.scrollTo(0, 0);
+        if (!refresh && !soft) window.scrollTo(0, 0);
         const screen = stack.length ? stack[stack.length - 1] : { type: currentTab };
         const renderers = { home: renderHome, orders: renderOrders, chats: renderChats, chat: renderChat, lots: renderLots, plugins: renderPlugins, settings: renderSettings, plugin: renderPlugin, blacklist: renderBlacklist, stock: renderStock, stockfile: renderStockFile, stats: renderStats, reviews: renderReviews, buyers: renderBuyers, schedule: renderSchedule, audit: renderAudit };
         renderers[screen.type](screen, () => id === renderId, refresh);
@@ -1521,6 +1537,48 @@
         const c = chatState.list && chatState.list.find((x) => x.id === id);
         if (c && c.unread) { c.unread = false; setChatBadge(Math.max(0, chatState.unread - 1)); }
     }
+    // ---------- живое обновление ----------
+    // Сервер считает, что изменилось (новый заказ, смена статуса, отзыв, выдача товара). Раз в 4 секунды спрашиваем
+    // только счётчики (к FunPay это не ходит) и, если устарел открытый экран, тихо его перерисовываем.
+    const PULSE_KEYS = { home: ["orders", "lots", "reviews", "stock"], orders: ["orders"], lots: ["lots"], reviews: ["reviews"],
+                         buyers: ["orders"], stats: ["orders"], stock: ["stock"] };
+    const SOFT_EVERY = { home: 60000, orders: 60000, lots: 120000 };   // и на всякий случай — по времени
+    let pulseV = null, pulseBusy = false, lastSoft = Date.now(), softPending = false;
+    function canSoftRefresh() {
+        if (sheetOpen || document.querySelector(".sheet")) return false;
+        const a = document.activeElement;
+        if (a && a !== document.body && $view.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return false;   // человек печатает
+        const sel = window.getSelection && window.getSelection();
+        if (sel && String(sel).length) return false;   // выделяет текст
+        return true;
+    }
+    function softRefresh() {
+        if (!canSoftRefresh()) { softPending = true; return; }
+        softPending = false;
+        lastSoft = Date.now();
+        quiet = { id: renderId + 1, y: window.scrollY, first: true };
+        render(false, true);
+    }
+    setInterval(async () => {
+        if (!booted || document.hidden || pulseBusy) return;
+        pulseBusy = true;
+        let d;
+        try { d = await api("/api/pulse"); } catch (e) { pulseBusy = false; return; }
+        pulseBusy = false;
+        const old = pulseV;
+        pulseV = d.v;
+        const scr = stack.length ? stack[stack.length - 1].type : currentTab;
+        if (old && d.v.chats !== old.chats && scr !== "chats" && scr !== "chat") loadChats().catch(() => {});
+        if (scr === "lots" && lotsSel) return;   // идёт выбор лотов галочками — не мешаем
+        const keys = PULSE_KEYS[scr];
+        if (!keys) return;
+        const changed = old && keys.some((k) => d.v[k] !== old[k]);
+        const due = SOFT_EVERY[scr] && Date.now() - lastSoft > SOFT_EVERY[scr];
+        if (changed || due || softPending) softRefresh();
+    }, 4000);
+    // каждый обычный переход — тоже «свежо»
+    document.addEventListener("click", (e) => { if (e.target.closest("[data-tab]")) lastSoft = Date.now(); }, true);
+
     // Счётчик непрочитанных обновляется и когда открыт другой раздел
     setInterval(() => {
         if (!booted || document.hidden) return;

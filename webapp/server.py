@@ -231,10 +231,59 @@ class WebApp:
         self.chats.on_fetch = lambda chat_id, name, messages: self.inbox.archive(messages, chat_id, name)
         self.reviews = Reviews(cardinal, self.automation, self.sales)
         self.reviews.install()
+        self.pulse = {"orders": 0, "lots": 0, "chats": 0, "reviews": 0, "stock": 0}
+        self._pulse_lock = threading.Lock()
+        self._install_pulse()
         self.business = Business()
         self.schedule = Schedule(self.lots, self.audit)
         self.schedule.start()
         self._register_routes()
+
+    # ---------- «что изменилось» — чтобы приложение обновлялось само ----------
+    def bump(self, *keys: str) -> None:
+        with self._pulse_lock:
+            for k in keys:
+                self.pulse[k] = self.pulse.get(k, 0) + 1
+
+    def _install_pulse(self) -> None:
+        """События Cardinal → сбросить устаревшие данные и увеличить счётчики. Приложение раз в несколько секунд
+        спрашивает только счётчики (без запросов к FunPay) и тихо перерисовывает открытый экран, если он устарел."""
+        c = self.cardinal
+
+        def safe(fn):
+            def handler(*args):
+                try:
+                    fn(*args)
+                except Exception:
+                    logger.debug("TRACEBACK", exc_info=True)
+            handler.plugin_uuid = None   # встроенный обработчик, работает всегда
+            return handler
+
+        def on_order(*_):
+            self.cache.drop("orders")
+            self.lots.mark_stale()          # количество и включённость лотов могли поменяться
+            self.bump("orders", "lots")
+
+        def on_status(*_):
+            self.cache.drop("orders")
+            self.bump("orders")
+
+        def on_message(_c, event, *_):
+            kind = str(getattr(getattr(getattr(event, "message", None), "type", None), "name", "") or "")
+            self.bump("chats", *(["reviews", "orders"] if "FEEDBACK" in kind else []))
+
+        def on_chat(*_):
+            self.bump("chats")
+
+        def on_delivery(*_):
+            self.bump("stock", "orders")
+
+        for attr, fn in (("new_order_handlers", on_order), ("order_status_changed_handlers", on_status),
+                         ("new_message_handlers", on_message), ("last_chat_message_changed_handlers", on_chat),
+                         ("post_delivery_handlers", on_delivery)):
+            handlers = getattr(c, attr, None)
+            if isinstance(handlers, list):
+                handlers.append(safe(fn))
 
     # ---------- инфраструктура ----------
     def route(self, method: str, pattern: str):
@@ -438,6 +487,11 @@ class WebApp:
                 raise ApiError(str(e))
             logger.info(f"Mini App: {user['id']} обновляет Cardinal Plus {plus_version.VERSION} → {st['latest']['version']}")
             return plus_updater.status()
+
+        @self.route("GET", "/api/pulse")
+        def pulse(user, m, q, body):
+            with self._pulse_lock:
+                return {"v": dict(self.pulse)}
 
         @self.route("GET", "/api/dashboard")
         def dashboard(user, m, q, body):
@@ -1235,6 +1289,8 @@ class _Handler(BaseHTTPRequestHandler):
     sys_version = ""
 
     def log_message(self, fmt, *args):
+        if "/api/pulse" in str(args[0] if args else ""):
+            return   # приложение спрашивает это каждые несколько секунд — не засоряем журнал
         logger.debug("Mini App HTTP: " + fmt % args)
 
     # ---------- ответы ----------
