@@ -982,6 +982,11 @@ svg.i.flip-v { transform: scaleY(-1); }
 .plan-empty span { flex: 1; }
 .plan-empty svg.i { width: 20px; height: 20px; flex: none; color: var(--brand); }
 
+.health-banner { border-color: color-mix(in srgb, var(--amber) 40%, transparent); }
+.health-banner .ring { background: var(--amber-soft); color: var(--amber); box-shadow: 0 0 0 6px color-mix(in srgb, var(--amber) 8%, transparent); }
+[data-layout="mobile"] .health-banner { flex-wrap: wrap; row-gap: 10px; }
+[data-layout="mobile"] .health-banner .grow { flex: 1 1 calc(100% - 60px); }
+[data-layout="mobile"] .health-banner .btn-sm { margin-left: 56px; }
 .guard-banner { border-color: color-mix(in srgb, var(--red) 40%, transparent); }
 .guard-banner .ring { background: var(--red-soft); color: var(--red); box-shadow: 0 0 0 6px color-mix(in srgb, var(--red) 8%, transparent); }
 

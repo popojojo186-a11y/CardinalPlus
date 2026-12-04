@@ -658,7 +658,7 @@
                 <button class="icon-btn" id="reload-home" aria-label="Обновить">${icon("refresh")}</button>
             </div>
 
-            ${guardBanner(d.guard)}${updBanner(d.plus_update)}
+            ${guardBanner(d.guard)}${healthBanner(d.health)}${updBanner(d.plus_update)}
             <div class="hero">
                 <div class="top">
                     <div class="label">${icon("wallet")}Баланс</div>
@@ -721,6 +721,7 @@
         $view.querySelectorAll("[data-order]").forEach((el) => el.addEventListener("click", () => showOrderSheet(recent.find((o) => o.id === el.dataset.order))));
         $("reload-home").addEventListener("click", () => { haptic(); render(); });
         if ($("upd-banner")) $("upd-banner").addEventListener("click", updateSheet);
+        bindHealth();
         $("to-desktop").addEventListener("click", () => { haptic(); setTab("settings"); });
         $view.querySelectorAll("[data-push]").forEach((el) => el.addEventListener("click", () => { haptic(); push({ type: el.dataset.push }); }));
         bindPlan(alive, d.plan);
@@ -794,7 +795,7 @@
                 <div class="upd"><span class="pulse"></span>Обновлено в ${hm(state.lastDash)}<button class="icon-btn" id="reload-home" title="Обновить">${icon("refresh")}</button></div>
             </div>
 
-            ${guardBanner(d.guard)}${updBanner(d.plus_update)}
+            ${guardBanner(d.guard)}${healthBanner(d.health)}${updBanner(d.plus_update)}
             <div class="banner">
                 <div class="ring">${icon("shield")}</div>
                 <div class="grow">
@@ -887,6 +888,7 @@
         }));
         $("reload-home").addEventListener("click", () => render(true));
         if ($("upd-banner")) $("upd-banner").addEventListener("click", updateSheet);
+        bindHealth();
         bindBalanceRefresh(alive);
         bindPlan(alive, d.plan);
     }
@@ -2635,6 +2637,11 @@
     }
 
     async function saveToggle(inp) {
+        if (inp.dataset.s === "FunPay" && inp.dataset.o === "oldMsgGetMode" && inp.checked &&
+            !(await confirmDialog("Включить старый режим сообщений? Плагины (например, Steam Guard Sender) перестанут получать сообщения покупателей, а уведомления о сообщениях будут приходить только по непрочитанным чатам."))) {
+            inp.checked = false;
+            return;
+        }
         haptic("medium");
         inp.disabled = true;
         try {
@@ -2879,6 +2886,18 @@
             ${inTelegram ? `<button class="btn" id="up-close">Закрыть приложение</button>` : ""}`;
         const c = body.querySelector("#up-close");
         if (c) c.addEventListener("click", () => { try { tg.close(); } catch (e) {} });
+    }
+    const healthBanner = (list) => (list || []).map((h) => `<div class="banner health-banner"><div class="ring">${icon("alert")}</div>
+        <div class="grow"><div class="t">${esc(h.title)}</div><div class="s">${esc(h.text)}</div></div>
+        <button class="btn-sm" data-health="${esc(h.id)}">${esc(h.button)}</button></div>`).join("");
+    function bindHealth() {
+        $view.querySelectorAll("[data-health]").forEach((b) => b.addEventListener("click", async () => {
+            haptic();
+            if (b.dataset.health === "notify_off") return openNotifications();
+            b.disabled = true;
+            try { await api("/api/health/fix", { method: "POST", body: { id: b.dataset.health } }); notify("success"); toast("Готово"); render(true); }
+            catch (e) { toast(e.message, "err"); notify("error"); b.disabled = false; }
+        }));
     }
     const guardBanner = (g) => g && g.enabled && g.state === "down" ? `<div class="banner guard-banner"><div class="ring">${icon("alert")}</div>
         <div class="grow"><div class="t">Нет связи с FunPay${g.down_since ? ` с ${hm(new Date(g.down_since * 1000))}` : ""}</div><div class="s">${esc(g.reason || "")}</div></div></div>` : "";

@@ -63,7 +63,8 @@ CORE_TOGGLES = [
         ("CardinalPlus", "confirmReminder", "Напоминание подтвердить заказ", "Если покупатель долго не подтверждает заказ"),
         ("CardinalPlus", "autoTicket", "Тикет в поддержку", "Попросить FunPay подтвердить заказы, которые покупатели забыли подтвердить"),
         ("FunPay", "keepSentMessagesUnread", "Не читать чаты", "Оставлять сообщения непрочитанными"),
-        ("FunPay", "oldMsgGetMode", "Старый режим сообщений", "Получение сообщений через чаты"),
+        ("FunPay", "oldMsgGetMode", "Старый режим сообщений",
+         "Не включайте без причины: плагины перестают получать сообщения покупателей, а уведомления о сообщениях приходят только по непрочитанным чатам"),
     ]),
     ("Контроль и уведомления", [
         ("CardinalPlus", "waitReply", "Покупатель ждёт ответа", "Напомнить в Telegram, если вы долго не отвечаете"),
@@ -281,6 +282,32 @@ class WebApp:
         return f"{base}/login?t={sessions.create_login_token(user_id)}"
 
     # ---------- данные ----------
+    def _health(self) -> list[dict]:
+        """Что сейчас мешает Cardinal нормально работать — показывается баннером на главной."""
+        crd, out = self.cardinal, []
+        try:
+            if crd.old_mode_enabled:
+                out.append({"id": "old_mode", "title": "Включён старый режим сообщений",
+                            "text": "Плагины (например, Steam Guard Sender) не получают сообщения покупателей, "
+                                    "а уведомления о сообщениях приходят только по непрочитанным чатам.",
+                            "button": "Выключить"})
+        except Exception:
+            logger.debug("TRACEBACK", exc_info=True)
+        tg = getattr(crd, "telegram", None)
+        if tg is not None:
+            try:
+                chats = list((getattr(tg, "notification_settings", None) or {}).keys())
+                chats += [str(u) for u in (getattr(tg, "authorized_users", None) or {})]
+                off = [name for code, name in (("2", "сообщения"), ("4", "новые заказы"))
+                       if not any(tg.is_notification_enabled(cid, code) for cid in set(chats))]
+                if off:
+                    out.append({"id": "notify_off", "title": "Уведомления в Telegram выключены: " + " и ".join(off),
+                                "text": "Бот не присылает их ни в один чат. Включите нужные — это займёт минуту.",
+                                "button": "Настроить"})
+            except Exception:
+                logger.debug("TRACEBACK", exc_info=True)
+        return out
+
     @staticmethod
     def _money(value) -> float:
         try:
@@ -488,7 +515,17 @@ class WebApp:
                 "waiting": len(self.inbox.waiting_info()),
                 "plan": self.business.plan,
                 "reviews": {k: v for k, v in self.reviews.list().items() if k in ("avg", "total", "bad", "no_reply")},
+                "health": self._health(),
             }
+
+        @self.route("POST", "/api/health/fix")
+        def health_fix(user, m, q, body):
+            if body.get("id") != "old_mode":
+                raise ApiError("Неизвестное действие.")
+            if crd.old_mode_enabled:
+                crd.switch_msg_get_mode()
+                logger.info(f"Mini App: {user.get('username')} ({user['id']}) выключил старый режим сообщений")
+            return {"ok": True, "health": self._health()}
 
         @self.route("POST", "/api/balance/refresh")
         def refresh_balance(user, m, q, body):
@@ -1351,7 +1388,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, result)
             except ApiError as e:
                 return self._json(e.status, {"error": str(e)})
-            except Exception:
+            except Exception as e:
+                if type(e).__name__ == "AccountNotInitiatedError":
+                    # Cardinal только что запустился и ещё входит в FunPay: приложение подождёт и повторит запрос само
+                    return self._json(425, {"error": "Cardinal подключается к FunPay — подождите несколько секунд.", "restarting": True})
                 logger.error(f"Mini App: ошибка при обработке {method} {path}")
                 logger.debug(traceback.format_exc())
                 return self._json(500, {"error": "Внутренняя ошибка Cardinal"})
