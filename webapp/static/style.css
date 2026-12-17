@@ -1917,7 +1917,7 @@ svg.i.flip-v { transform: scaleY(-1); }
     background: linear-gradient(90deg, #F0354B 0%, #FF7247 100%);
 }
 [data-design="aero"][data-accent="cardinal"] .msg.mine .bubble {
-    background: linear-gradient(135deg, #E82D44 0%, #FF6238 100%);
+    background: linear-gradient(145deg, #C8233C 0%, #9E1B32 100%);
     color: #FFFFFF;
 }
 [data-design="aero"][data-accent="cardinal"] .bg-dots-layer {
@@ -1950,10 +1950,14 @@ svg.i.flip-v { transform: scaleY(-1); }
 [data-design="aero"] .bubble { border: 1px solid var(--line); }
 [data-design="aero"] .msg.mine .bubble { border-color: transparent; background: linear-gradient(180deg, #2777F8 0%, #145CE0 100%); color: #FFFFFF; }
 [data-design="aero"][data-theme="dark"] .msg.mine .bubble { background: linear-gradient(180deg, #2568E8 0%, #1952C7 100%); color: #FFFFFF; }
-[data-design="aero"][data-accent="cardinal"] .msg.mine .bubble,
-[data-design="aero"][data-accent="cardinal"][data-theme="dark"] .msg.mine .bubble {
-    background: linear-gradient(135deg, #E82D44 0%, #FF6238 100%);
+[data-design="aero"][data-accent="cardinal"] .msg.mine .bubble {
+    background: linear-gradient(145deg, #C8233C 0%, #9E1B32 100%);
     color: #FFFFFF;
+}
+[data-design="aero"][data-accent="cardinal"][data-theme="dark"] .msg.mine .bubble {
+    background: linear-gradient(145deg, #5A1829 0%, #7A1E34 100%);
+    border: 1px solid rgba(255, 115, 132, .28);
+    color: #FFF5F6;
 }
 [data-design="aero"] .cd-conv .chat-scroll { background: color-mix(in srgb, var(--bg) 68%, transparent); }
 [data-design="aero"] .sum-tab { border-radius: 15px; }
@@ -2499,6 +2503,7 @@ svg.i.flip-v { transform: scaleY(-1); }
 .tpl-prev-stage .msg { max-width: 100%; margin: 0; }
 .tpl-prev-stage .msg.mine { align-self: flex-end; max-width: 92%; }
 .tpl-prev-stage .bubble { box-shadow: none; }
+.msg.mine .bubble .muted { color: rgba(255, 255, 255, .78); }
 
 /* =========================================================
    Живые логи Cardinal
