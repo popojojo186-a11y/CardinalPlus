@@ -15,8 +15,15 @@
     const host = parent && parent.CardinalPlus;
     const uuid = (location.pathname.match(/\/plugin\/([0-9a-fA-F-]{36})\//) || [])[1];
 
-    // Переносим тему (светлая/тёмная) и переменные Telegram из основного окна.
-    try { document.documentElement.dataset.theme = parent.document.documentElement.dataset.theme || "light"; } catch (e) {}
+    // Переносим дизайн, акцент, тему (светлая/тёмная), шрифт и переменные Telegram из основного окна.
+    try {
+        const pd = parent.document.documentElement.dataset;
+        document.documentElement.dataset.theme = pd.theme || "light";
+        document.documentElement.dataset.design = pd.design || "aero";
+        document.documentElement.dataset.accent = pd.accent || "blue";
+        const pf = parent.document.documentElement.style.getPropertyValue("--font");
+        if (pf) document.documentElement.style.setProperty("--font", pf);
+    } catch (e) {}
     // Вид приложения: "mobile" (телефон — только основное) или "desktop" (Панель — расширенная версия).
     let layout = "mobile";
     try { layout = (host && host.layout ? host.layout() : parent.document.documentElement.dataset.layout) || "mobile"; } catch (e) {}
@@ -28,9 +35,23 @@
             if (name.startsWith("--tg-")) document.documentElement.style.setProperty(name, src.getPropertyValue(name));
         }
     } catch (e) {}
+    // Копируем подключённые Google Fonts из основного окна, чтобы шрифт персонализации работал и в плагинах.
+    try {
+        parent.document.querySelectorAll('link[rel="stylesheet"][href*="fonts.googleapis.com"]').forEach((src) => {
+            const fl = document.createElement("link");
+            fl.rel = "stylesheet";
+            fl.href = src.href;
+            document.head.appendChild(fl);
+        });
+    } catch (e) {}
     const link = document.createElement("link");
     link.rel = "stylesheet";
-    link.href = "/static/style.css";
+    let parentCss = "/static/style.css?v=aero11";
+    try {
+        const pl = parent.document.querySelector('link[rel="stylesheet"][href*="/static/style.css"]');
+        if (pl && pl.getAttribute("href")) parentCss = pl.getAttribute("href");
+    } catch (e) {}
+    link.href = parentCss;
     document.head.appendChild(link);
     // В style.css у body min-height: 100vh. Внутри окна плагина это высота самого окна: окно подгоняется
     // под страницу, страница — под окно, и оно бесконечно растёт. Здесь высота = только содержимое.

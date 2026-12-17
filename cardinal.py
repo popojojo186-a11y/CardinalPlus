@@ -15,15 +15,12 @@ import Utils.exceptions
 from uuid import UUID
 import importlib.util
 import configparser
-import itertools
-import requests
 import datetime
 import logging
 import random
 import time
 import sys
 import os
-from pip._internal.cli.main import main
 import FunPayAPI
 import handlers
 import announcements
@@ -32,11 +29,12 @@ from FunPayAPI import utils as fp_utils
 from Utils import cardinal_tools
 import tg_bot.bot
 
-from threading import Thread
+from threading import Lock, Thread
 
 logger = logging.getLogger("FPC")
 localizer = Localizer()
 _ = localizer.translate
+_config_save_lock = Lock()
 
 
 def get_cardinal() -> None | Cardinal:
@@ -94,6 +92,8 @@ class Cardinal(object):
                  auto_response_config: ConfigParser,
                  raw_auto_response_config: ConfigParser,
                  version: str):
+        if getattr(self, "_initialized", False):
+            return
         self.VERSION = version
         self.instance_id = random.randint(0, 999999999)
         self.delivery_tests = {}  # Одноразовые ключи для тестов автовыдачи. {"ключ": "название лота"}
@@ -123,7 +123,7 @@ class Cardinal(object):
                     cardinal_tools.cache_proxy_dict(self.proxy_dict)
 
                 if self.MAIN_CFG["Proxy"].getboolean("check") and not cardinal_tools.check_proxy(self.proxy):
-                    sys.exit()
+                    sys.exit(1)
 
         self.account = FunPayAPI.Account(self.MAIN_CFG["FunPay"]["golden_key"],
                                          self.MAIN_CFG["FunPay"]["user_agent"],
@@ -134,14 +134,17 @@ class Cardinal(object):
         self.running = False
         self.run_id = 0
         self.start_time = int(time.time())
+        self._order_lock = Lock()
 
         self.balance: FunPayAPI.types.Balance | None = None
         self.raise_time = {}  # Временные метки поднятия категорий {id игры: след. время поднятия}
         self.raised_time = {}  # Время последнего поднятия категории {id игры: время последнего поднятия}
         self.__exchange_rates = {}  # Курс валют {(валюта1, валюта2): (курс, время обновления)}
         self.profile: FunPayAPI.types.UserProfile | None = None  # FunPay профиль для всего кардинала (+ хэндлеров)
+        self.lots_ids: list[int] = []  # ID лотов профиля
         self.tg_profile: FunPayAPI.types.UserProfile | None = None  # FunPay профиль (для Telegram-ПУ)
-        self.last_tg_profile_update = datetime.datetime.now()  # Последнее время обновления профиля для TG-ПУ
+        self.last_telegram_lots_update = datetime.datetime.now()  # Последнее время обновления профиля для TG-ПУ
+        self.last_tg_profile_update = self.last_telegram_lots_update  # Алиас для обратной совместимости
         self.curr_profile: FunPayAPI.types.UserProfile | None = None  # Текущий профиль (для восст. / деакт. лотов.)
         # Тег последнего event'а, после которого обновлялся self.current_profile
         self.curr_profile_last_tag: str | None = None
@@ -149,9 +152,9 @@ class Cardinal(object):
         self.profile_last_tag: str | None = None
         # Тег последнего event'а, после которого обновлялось состояние лотов.
         self.last_state_change_tag: str | None = None
-        # Тег последнего event'а, перед которым пороговое значение для определения новых чатов.
-        self.last_profile_refresh_event_tag: str | None = None
         # Тег последнего event'а, после которого был запущен отдельный поток обновления профилей и состояний лотов.
+        self.last_profile_refresh_event_tag: str | None = None
+        # Тег последнего event'а, перед которым обновлялось пороговое значение для определения новых чатов.
         self.last_greeting_chat_id_threshold_change_tag: str | None = None
         self.greeting_threshold_chat_ids = set()  # ID чатов для последующего обновления  self.greeting_chat_id_threshold
         self.blacklist = cardinal_tools.load_blacklist()  # ЧС.
@@ -207,6 +210,7 @@ class Cardinal(object):
         self.plugins: dict[str, PluginData] = {}
         self.disabled_plugins = cardinal_tools.load_disabled_plugins()
         self.pinned_plugins = cardinal_tools.load_pinned_plugins()
+        self._initialized = True
 
     def __init_account(self) -> None:
         """
@@ -226,7 +230,7 @@ class Cardinal(object):
             except (FunPayAPI.exceptions.UnauthorizedError, FunPayAPI.exceptions.RequestFailedError) as e:
                 logger.error(e.short_str())
                 logger.debug(f"TRACEBACK {e.short_str()}")
-            except:
+            except Exception:
                 logger.error(_("crd_acc_get_unexpected_err"))
                 logger.debug("TRACEBACK", exc_info=True)
             logger.warning(_("crd_try_again_in_n_secs", 2))
@@ -246,8 +250,10 @@ class Cardinal(object):
         :return: True, если информация обновлена, False, если превышено макс. кол-во попыток.
         """
         logger.info(_("crd_getting_profile_data"))
+        max_attempts = max(0, attempts)
+        remaining_attempts = max_attempts
         # Получаем категории аккаунта.
-        while attempts or infinite_polling:
+        while infinite_polling or remaining_attempts > 0:
             try:
                 profile = self.account.get_user(self.account.id)
                 break
@@ -256,14 +262,14 @@ class Cardinal(object):
             except FunPayAPI.exceptions.RequestFailedError as e:
                 logger.error(e.short_str())
                 logger.debug(e)
-            except:
+            except Exception:
                 logger.error(_("crd_profile_get_unexpected_err"))
                 logger.debug("TRACEBACK", exc_info=True)
-            attempts -= 1
+            remaining_attempts -= 1
             logger.warning(_("crd_try_again_in_n_secs", 2))
             time.sleep(2)
         else:
-            logger.error(_("crd_profile_get_too_many_attempts_err", attempts))
+            logger.error(_("crd_profile_get_too_many_attempts_err", max_attempts))
             return False
 
         if update_main_profile:
@@ -273,7 +279,9 @@ class Cardinal(object):
             logger.info(_("crd_profile_updated", len(profile.get_lots()), len(profile.get_sorted_lots(2))))
         if update_telegram_profile:
             self.tg_profile = profile
-            self.last_telegram_lots_update = datetime.datetime.now()
+            now = datetime.datetime.now()
+            self.last_telegram_lots_update = now
+            self.last_tg_profile_update = now
             logger.info(_("crd_tg_profile_updated", len(profile.get_lots()), len(profile.get_sorted_lots(2))))
         return True
 
@@ -284,13 +292,13 @@ class Cardinal(object):
         try:  # Cardinal Plus: короткие сообщения вместо трейсбеков при сетевых сбоях Telegram
             from Utils import telegram_quiet
             telegram_quiet.install()
-        except:
+        except Exception:
             logger.debug("TRACEBACK", exc_info=True)
         self.telegram = tg_bot.bot.TGBot(self)
         try:  # Cardinal Plus: плагины с одинаковыми командами и ошибками в фильтрах не мешают друг другу
             from Utils import command_guard
             command_guard.install(self)
-        except:
+        except Exception:
             logger.debug("TRACEBACK", exc_info=True)
         self.telegram.init()
 
@@ -300,34 +308,34 @@ class Cardinal(object):
         """
         try:
             self.telegram.setup_commands()
-        except:
+        except Exception:
             logger.warning("Произошла ошибка при установке команд.")
             logger.debug("TRACEBACK", exc_info=True)
         try:
             self.telegram.edit_bot()
-        except AttributeError:  # todo убрать когда-то
-            logger.warning("Произошла ошибка при изменении бота Telegram. Обновляю библиотеку...")
+        except AttributeError:
+            logger.warning("Произошла ошибка при изменении бота Telegram (возможно, несовместимая версия pyTelegramBotAPI).")
             logger.debug("TRACEBACK", exc_info=True)
-            try:
-                main(["install", "-U", "pytelegrambotapi==4.15.2"])
-                logger.info("Библиотека обновлена.")
-            except:
-                logger.warning("Произошла ошибка при обновлении библиотеки.")
-                logger.debug("TRACEBACK", exc_info=True)
-        except:
+        except Exception:
             logger.warning("Произошла ошибка при изменении бота Telegram.")
             logger.debug("TRACEBACK", exc_info=True)
 
     def get_balance(self, attempts: int = 3) -> FunPayAPI.types.Balance:
         subcategories = self.account.get_sorted_subcategories()[FunPayAPI.enums.SubCategoryTypes.COMMON]
+        subcat_ids = list(subcategories.keys())
+        if not subcat_ids:
+            raise RuntimeError("Не удалось получить список подкатегорий для запроса баланса.")
+        random.shuffle(subcat_ids)
         lots = []
-        while not lots and attempts:
-            attempts -= 1
-            subcat_id = random.choice(list(subcategories.keys()))
+        remaining_attempts = max(1, attempts)
+        idx = 0
+        while not lots and remaining_attempts > 0:
+            remaining_attempts -= 1
+            subcat_id = subcat_ids[idx % len(subcat_ids)]
+            idx += 1
             lots = self.account.get_subcategory_public_lots(FunPayAPI.enums.SubCategoryTypes.COMMON, subcat_id)
-            break
-        else:
-            raise Exception(...)
+        if not lots:
+            raise RuntimeError("Не удалось найти лот для получения баланса: превышено количество попыток.")
         balance = self.account.get_balance(random.choice(lots).id)
         return balance
 
@@ -336,23 +344,27 @@ class Cardinal(object):
         """
         Пытается поднять лоты.
 
-        :return: предположительное время, когда нужно снова запустить данную функцию.
+        :return: предположительное время (Unix timestamp), когда нужно снова запустить данную функцию.
         """
+        if not self.curr_profile:
+            return int(time.time()) + 10
+
         # Время следующего вызова функции (по умолчанию - бесконечность).
         next_call = float("inf")
 
         for subcat in sorted(list(self.curr_profile.get_sorted_lots(2).keys()), key=lambda x: x.category.position):
             if subcat.type is SubCategoryTypes.CURRENCY:
                 continue
-            # Если id категории текущей подкатегории уже находится в self.game_ids, но время поднятия подкатегорий
-            # данной категории еще не настало - пропускам эту подкатегорию.
+            # Если id категории текущей подкатегории уже находится в self.raise_time, но время поднятия подкатегорий
+            # данной категории еще не настало - пропускаем эту подкатегорию.
             if (saved_time := self.raise_time.get(subcat.category.id)) and saved_time > int(time.time()):
-                # Если записанное в self.game_ids время больше текущего времени
+                # Если записанное в self.raise_time время больше текущего времени
                 # обновляем время next_call'а на записанное время.
                 next_call = saved_time if saved_time < next_call else next_call
                 continue
 
             # В любом другом случае пытаемся поднять лоты всех категорий, относящихся к игре
+            self.run_handlers(self.pre_lots_raise_handlers, (self, subcat.category))
             raise_ok = False
             error_text = ""
             time_delta = ""
@@ -374,7 +386,7 @@ class Cardinal(object):
                 else:
                     logger.error(_("crd_raise_unexpected_err", subcat.category.name))
                     time.sleep(10)
-                    wait_time = 1
+                    wait_time = 10
             except Exception as e:
                 t = 10
                 if isinstance(e, FunPayAPI.exceptions.RequestFailedError) and e.status_code in (503, 403, 429):
@@ -384,49 +396,54 @@ class Cardinal(object):
                     logger.error(_("crd_raise_unexpected_err", subcat.category.name))
                 logger.debug("TRACEBACK", exc_info=True)
                 time.sleep(t)
-                wait_time = 1
-            next_time = time.time() + wait_time + 1
+                wait_time = t
             time.sleep(2)
+            next_time = time.time() + wait_time + 1
             self.raise_time[subcat.category.id] = next_time
             next_call = next_time if next_time < next_call else next_call
             if raise_ok:
                 self.run_handlers(self.post_lots_raise_handlers, (self, subcat.category, error_text + time_delta))
-        return next_call if next_call < float("inf") else 10
+        return next_call if next_call < float("inf") else int(time.time()) + 10
 
     def get_order_from_object(self, obj: types.OrderShortcut | types.Message | types.ChatShortcut,
                               order_id: str | None = None) -> None | types.Order:
-        if obj._order_attempt_error:
-            return
-        if obj._order_attempt_made:
+        if not isinstance(obj, (types.Message, types.ChatShortcut, types.OrderShortcut)):
+            raise TypeError("Неправильный тип объекта")
+        with self._order_lock:
+            if obj._order_attempt_error:
+                return None
+            if obj._order_attempt_made:
+                already_started = True
+            else:
+                obj._order_attempt_made = True
+                already_started = False
+        if already_started:
             while obj._order is None and not obj._order_attempt_error:
                 time.sleep(0.1)
             return obj._order
-        obj._order_attempt_made = True
-        if type(obj) not in (types.Message, types.ChatShortcut, types.OrderShortcut):
-            obj._order_attempt_error = True
-            raise Exception("Неправильный тип объекта")
         if not order_id:
             if isinstance(obj, types.OrderShortcut):
                 order_id = obj.id
                 if order_id == "ADTEST":
                     obj._order_attempt_error = True
-                    return
-            elif isinstance(obj, types.Message) or isinstance(obj, types.ChatShortcut):
+                    return None
+            elif isinstance(obj, (types.Message, types.ChatShortcut)):
                 order_id = fp_utils.RegularExpressions().ORDER_ID.findall(str(obj))
                 if not order_id:
                     obj._order_attempt_error = True
-                    return
+                    return None
                 order_id = order_id[0][1:]
         for i in range(2, -1, -1):
             try:
                 obj._order = self.account.get_order(order_id)
                 logger.info(f"Получил информацию о заказе {obj._order}")  # locale
                 return obj._order
-            except:
+            except Exception:
                 logger.warning(f"Произошла ошибка при получении заказа #{order_id}. Осталось {i} попыток.")  # locale
                 logger.debug("TRACEBACK", exc_info=True)
                 time.sleep(1)
         obj._order_attempt_error = True
+        return None
 
     @staticmethod
     def split_text(text: str) -> list[str]:
@@ -491,17 +508,20 @@ class Cardinal(object):
 
         :return: объект сообщения / последнего сообщения, если оно доставлено, иначе - None
         """
-        if self.MAIN_CFG["Other"].get("watermark") and watermark and not message_text.strip().startswith("$photo="):
-            message_text = f"{self.MAIN_CFG['Other']['watermark']}\n" + message_text
-
         entities = self.parse_message_entities(message_text)
         if all(isinstance(i, float) for i in entities) or not entities:
-            return
+            return None
+
+        wm = self.MAIN_CFG["Other"].get("watermark") if watermark else None
+        if wm:
+            first_non_sleep = next((e for e in entities if not isinstance(e, float)), None)
+            if isinstance(first_non_sleep, str):
+                entities = self.parse_message_entities(f"{wm}\n" + message_text)
 
         result = []
         for entity in entities:
             current_attempts = attempts
-            while current_attempts:
+            while current_attempts > 0:
                 try:
                     if isinstance(entity, str):
                         msg = self.account.send_message(chat_id, entity, chat_name,
@@ -522,15 +542,16 @@ class Cardinal(object):
                     elif isinstance(entity, float):
                         time.sleep(entity)
                     break
-                except Exception as ex:
+                except Exception:
+                    current_attempts -= 1
                     logger.warning(_("crd_msg_send_err", chat_id))
                     logger.debug("TRACEBACK", exc_info=True)
-                    logger.info(_("crd_msg_attempts_left", current_attempts))
-                    current_attempts -= 1
-                    time.sleep(1)
+                    if current_attempts > 0:
+                        logger.info(_("crd_msg_attempts_left", current_attempts))
+                        time.sleep(1)
             else:
                 logger.error(_("crd_msg_no_more_attempts_err", chat_id))
-                return []
+                return None
         return result
 
     def get_exchange_rate(self, base_currency: types.Currency, target_currency: types.Currency, min_interval: int = 60):
@@ -550,37 +571,43 @@ class Cardinal(object):
         :return: Коэффициент обмена, где 1 единица `base_currency` = X единиц `target_currency`.
         :rtype: :obj:`float`
         """
-        assert base_currency != types.Currency.UNKNOWN and target_currency != types.Currency.UNKNOWN
+        if base_currency == types.Currency.UNKNOWN or target_currency == types.Currency.UNKNOWN:
+            raise ValueError("Неизвестная валюта для расчёта курса обмена.")
         if base_currency == target_currency:
-            return 1
+            return 1.0
         rate, t = self.__exchange_rates.get((base_currency, target_currency), (None, 0))
         if t and time.time() < t + min_interval:
             return rate
         for i in range(2, -1, -1):
             try:
                 exchange_rate1, currency1 = self.account.get_exchange_rate(base_currency)
+                if not exchange_rate1:
+                    raise ValueError("Получен нулевой курс обмена для исходной валюты.")
                 self.__exchange_rates[(currency1, base_currency)] = (exchange_rate1, time.time())
                 self.__exchange_rates[(base_currency, currency1)] = (1 / exchange_rate1, time.time())
 
                 time.sleep(1)
 
                 exchange_rate2, currency2 = self.account.get_exchange_rate(target_currency)
+                if not exchange_rate2:
+                    raise ValueError("Получен нулевой курс обмена для целевой валюты.")
                 self.__exchange_rates[(currency2, target_currency)] = (exchange_rate2, time.time())
                 self.__exchange_rates[(target_currency, currency2)] = (1 / exchange_rate2, time.time())
 
-                assert currency1 == currency2
+                if currency1 != currency2:
+                    raise ValueError(f"Базовые валюты не совпадают: {currency1} != {currency2}")
 
                 result = exchange_rate2 / exchange_rate1
                 self.__exchange_rates[(base_currency, target_currency)] = (result, time.time())
                 self.__exchange_rates[(target_currency, base_currency)] = (1 / result, time.time())
 
                 return result
-            except:
+            except Exception:
                 logger.warning(f"Не удалось получить курс обмена. Осталось попыток: {i}")
                 logger.debug("TRACEBACK", exc_info=True)
                 time.sleep(1)
 
-        raise Exception("Не удалось получить курс обмена: превышено количество попыток.")
+        raise RuntimeError("Не удалось получить курс обмена: превышено количество попыток.")
 
     def update_session(self, attempts: int = 3) -> bool:
         """
@@ -590,7 +617,7 @@ class Cardinal(object):
 
         :return: True, если удалось обновить данные, False - если нет.
         """
-        while attempts:
+        while attempts > 0:
             try:
                 self.account.get(update_phpsessid=True)
                 logger.info(_("crd_session_updated"))
@@ -598,9 +625,9 @@ class Cardinal(object):
             except TimeoutError:
                 logger.warning(_("crd_session_timeout_err"))
             except (FunPayAPI.exceptions.UnauthorizedError, FunPayAPI.exceptions.RequestFailedError) as e:
-                logger.error(e.short_str)
+                logger.error(e.short_str())
                 logger.debug(e)
-            except:
+            except Exception:
                 logger.error(_("crd_session_unexpected_err"))
                 logger.debug("TRACEBACK", exc_info=True)
             attempts -= 1
@@ -631,15 +658,16 @@ class Cardinal(object):
         for event in self.runner.listen(requests_delay=int(self.MAIN_CFG["Other"]["requestsDelay"])):
             if instance_id != self.run_id:
                 break
-            self.run_handlers(events_handlers[event.type], (self, event))
+            event_handlers = events_handlers.get(event.type)
+            if event_handlers is not None:
+                self.run_handlers(event_handlers, (self, event))
 
     def lots_raise_loop(self):
         """
         Запускает бесконечный цикл поднятия категорий (если autoRaise в _main.cfg == 1)
         """
-        if not self.profile.get_lots():
+        if not self.profile or not self.profile.get_lots():
             logger.info(_("crd_raise_loop_not_started"))
-            return
 
         logger.info(_("crd_raise_loop_started"))
         while True:
@@ -647,13 +675,18 @@ class Cardinal(object):
                 if not self.MAIN_CFG["FunPay"].getboolean("autoRaise"):
                     time.sleep(10)
                     continue
+                if not self.curr_profile or not self.curr_profile.get_lots():
+                    time.sleep(10)
+                    continue
                 next_time = self.raise_lots()
                 delay = next_time - int(time.time())
                 if delay <= 0:
+                    time.sleep(1)
                     continue
                 time.sleep(delay)
-            except:
+            except Exception:
                 logger.debug("TRACEBACK", exc_info=True)
+                time.sleep(10)
 
     def update_session_loop(self):
         """
@@ -689,7 +722,7 @@ class Cardinal(object):
             try:  # Cardinal Plus: Telegram Mini App
                 import webapp
                 webapp.start(self)
-            except:
+            except Exception:
                 logger.error("Не удалось запустить Mini App.")
                 logger.debug("TRACEBACK", exc_info=True)
 
@@ -700,13 +733,24 @@ class Cardinal(object):
         self.__init_account()
         self.runner = FunPayAPI.Runner(self.account, self.old_mode_enabled)
         self.__update_profile()
+        commands_before_post_init = len(self.telegram.commands) if self.telegram else 0
         self.run_handlers(self.post_init_handlers, (self,))
+        if self.telegram and len(self.telegram.commands) != commands_before_post_init:
+            Thread(target=self.__refresh_telegram_commands, daemon=True, name="tg-commands").start()
         return self
+
+    def __refresh_telegram_commands(self) -> None:
+        try:
+            self.telegram.setup_commands()
+        except Exception:
+            logger.warning("Произошла ошибка при обновлении команд.")
+            logger.debug("TRACEBACK", exc_info=True)
 
     def run(self):
         """
         Запускает кардинал после инициализации. Используется для первого старта.
         """
+        self.running = True
         self.run_id += 1
         self.start_time = int(time.time())
         Thread(target=self.runner.loop, daemon=True).start()
@@ -721,6 +765,7 @@ class Cardinal(object):
         """
         Запускает кардинал после остановки. Не используется.
         """
+        self.running = True
         self.run_id += 1
         self.run_handlers(self.pre_start_handlers, (self,))
         self.run_handlers(self.post_start_handlers, (self,))
@@ -730,6 +775,7 @@ class Cardinal(object):
         """
         Останавливает кардинал. Не используется.
         """
+        self.running = False
         self.run_id += 1
         self.run_handlers(self.pre_stop_handlers, (self,))
         self.run_handlers(self.post_stop_handlers, (self,))
@@ -747,8 +793,14 @@ class Cardinal(object):
         if not self.runner:
             return
         if not self.old_mode_enabled:
-            self.runner.last_messages_ids = {k: v[0] for k, v in self.runner.runner_last_messages.items()}
-        self.runner.make_msg_requests = False if self.old_mode_enabled else True
+            for _attempt in range(3):
+                try:
+                    snapshot = list(self.runner.runner_last_messages.items())
+                    self.runner.last_messages_ids = {k: v[0] for k, v in snapshot}
+                    break
+                except RuntimeError:
+                    time.sleep(0.05)
+        self.runner.make_msg_requests = not self.old_mode_enabled
         if self.old_mode_enabled:
             self.runner.last_messages_ids = {}
             self.runner.by_bot_ids = {}
@@ -756,13 +808,27 @@ class Cardinal(object):
     @staticmethod
     def save_config(config: configparser.ConfigParser, file_path: str) -> None:
         """
-        Сохраняет конфиг в указанный файл.
+        Сохраняет конфиг в указанный файл (потокобезопасно и атомарно).
 
         :param config: объект конфига.
         :param file_path: путь до файла, в который нужно сохранить конфиг.
         """
-        with open(file_path, "w", encoding="utf-8") as f:
-            config.write(f)
+        with _config_save_lock:
+            parent = os.path.dirname(file_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            tmp_path = f"{file_path}.tmp"
+            try:
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    config.write(f)
+                os.replace(tmp_path, file_path)
+            except Exception:
+                try:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                except OSError:
+                    pass
+                raise
 
     # Загрузка плагинов
     @staticmethod
@@ -784,7 +850,7 @@ class Cardinal(object):
 
         :param file: файл плагина.
         """
-        with open(f"plugins/{file}", "r", encoding="utf-8") as f:
+        with open(f"plugins/{file}", "r", encoding="utf-8-sig") as f:
             line = f.readline()
         if line.startswith("#"):
             line = line.replace("\n", "")
@@ -801,10 +867,23 @@ class Cardinal(object):
 
         :return: плагин, поля плагина.
         """
-        spec = importlib.util.spec_from_file_location(f"plugins.{from_file[:-3]}", f"plugins/{from_file}")
+        if "plugins" not in sys.path:
+            sys.path.append("plugins")
+        module_name = f"plugins.{from_file[:-3]}"
+        spec = importlib.util.spec_from_file_location(module_name, f"plugins/{from_file}")
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Не удалось создать spec для плагина {from_file}")
         plugin = importlib.util.module_from_spec(spec)
-        sys.modules[f"plugins.{from_file[:-3]}"] = plugin
-        spec.loader.exec_module(plugin)
+        prev_module = sys.modules.get(module_name)
+        sys.modules[module_name] = plugin
+        try:
+            spec.loader.exec_module(plugin)
+        except Exception:
+            if prev_module is None:
+                sys.modules.pop(module_name, None)
+            else:
+                sys.modules[module_name] = prev_module
+            raise
 
         fields = ["NAME", "VERSION", "DESCRIPTION", "CREDITS", "SETTINGS_PAGE", "UUID", "BIND_TO_DELETE"]
         result = {}
@@ -813,6 +892,10 @@ class Cardinal(object):
             try:
                 value = getattr(plugin, i)
             except AttributeError:
+                if prev_module is None:
+                    sys.modules.pop(module_name, None)
+                else:
+                    sys.modules[module_name] = prev_module
                 raise Utils.exceptions.FieldNotExistsError(i, from_file)
             result[i] = value
         return plugin, result
@@ -824,18 +907,19 @@ class Cardinal(object):
         if not os.path.exists("plugins"):
             logger.warning(_("crd_no_plugins_folder"))
             return
+        if "plugins" not in sys.path:
+            sys.path.append("plugins")
         plugins = [file for file in os.listdir("plugins") if file.endswith(".py")]
         if not plugins:
             logger.info(_("crd_no_plugins"))
             return
 
-        sys.path.append("plugins")
         for file in plugins:
             try:
                 if not self.is_plugin(file):
                     continue
                 plugin, data = self.load_plugin(file)
-            except:
+            except Exception:
                 logger.error(_("crd_plugin_load_err", file))
                 logger.debug("TRACEBACK", exc_info=True)
                 continue
@@ -880,7 +964,7 @@ class Cardinal(object):
             plugin = self.plugins[i].plugin
             try:
                 self.add_handlers_from_plugin(plugin, i)
-            except:
+            except Exception:
                 logger.error(_("crd_plugin_handlers_err", self.plugins[i].name))
                 logger.debug("TRACEBACK", exc_info=True)
                 self.plugins[i].enabled = False
@@ -892,17 +976,22 @@ class Cardinal(object):
         :param handlers_list: Список хэндлеров.
         :param args: аргументы для хэндлеров.
         """
-        for func in handlers_list:
+        for func in list(handlers_list):
             try:
-                plugin_uuid = getattr(func, "plugin_uuid")
+                plugin_uuid = getattr(func, "plugin_uuid", None)
                 if plugin_uuid is None or (plugin_uuid in self.plugins and self.plugins[plugin_uuid].enabled):
                     func(*args)
             except Exception as ex:
                 text = _("crd_handler_err")
-                try:
-                    text += f" {ex.short_str()}"
-                except:
-                    pass
+                short_str = getattr(ex, "short_str", None)
+                if callable(short_str):
+                    try:
+                        text += f" {short_str()}"
+                    except Exception:
+                        text += f" {type(ex).__name__}: {ex}"
+                else:
+                    handler_name = getattr(func, "__name__", repr(func))
+                    text += f" [{handler_name}] {type(ex).__name__}: {ex}"
                 logger.error(text)
                 logger.debug("TRACEBACK", exc_info=True)
 

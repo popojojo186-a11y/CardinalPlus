@@ -310,11 +310,13 @@ class AutomationService:
         with self._lock:
             for i in ids:
                 self.state["ticketed"][i] = time.time()
+            self.state["ticket_error_told"] = 0
         self._save()
         logger.info(f"Mini App: тикет в поддержку FunPay — попросил подтвердить заказы {', '.join(ids)}")
-        word = "заказ" if len(ids) == 1 else "заказа" if len(ids) < 5 else "заказов"
+        n = len(ids)
+        word = "заказ" if n % 10 == 1 and n % 100 != 11 else "заказа" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "заказов"
         link = f'\n<a href="{html.escape(url)}">Открыть обращение</a>' if url else ""
-        self._tell(f"📨 <b>Тикет в поддержку FunPay</b>\nПопросил подтвердить {len(ids)} {word}: "
+        self._tell(f"📨 <b>Бот написал в поддержку FunPay</b>\nПопросил подтвердить {n} {word}: "
                    + ", ".join(f"#{html.escape(i)}" for i in ids) + link)
         return {"sent": ids, "url": url, "message": f"Тикет отправлен: {', '.join('#' + i for i in ids)}"}
 

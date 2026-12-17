@@ -4,16 +4,276 @@
     const tg = window.Telegram && window.Telegram.WebApp;
     const inTelegram = !!(tg && tg.initData);
     const root = document.documentElement;
+    let booted = false;
 
-    // ---------- тема ----------
+    // ---------- персонализация: дизайн, тема, фон, шрифты ----------
+    const CP_FONTS = [
+        { id: "Nunito",            spec: "Nunito:wght@400;500;600;700;800",            group: "Округлые без острых углов", tag: "по умолч.", note: "Мягкие скруглённые штрихи, уютный и чистый UI" },
+        { id: "M PLUS Rounded 1c", spec: "M+PLUS+Rounded+1c:wght@400;500;700;800",     group: "Округлые без острых углов", tag: "Wii / Aero", note: "Японский округлый · чистый вайб Frutiger Aero" },
+        { id: "Comfortaa",         spec: "Comfortaa:wght@400;500;600;700",             group: "Округлые без острых углов", tag: "0 углов",    note: "Чистая круглая геометрия, классика Aero" },
+        { id: "Rubik",             spec: "Rubik:wght@400;500;600;700;800",             group: "Округлые без острых углов", tag: "цифры+",     note: "Мягко скруглённые углы, плотный для дашборда" },
+        { id: "Geologica",         spec: "Geologica:wght@400;500;600;700;800",         group: "Обтекаемый минимализм",     tag: "плавный",    note: "Мягкие овалы, чистый современный вид" },
+        { id: "Onest",             spec: "Onest:wght@400;500;600;700;800",             group: "Обтекаемый минимализм",     tag: "кириллица",  note: "Создан под русский UI, аккуратный минимализм" },
+        { id: "Sofia Sans",        spec: "Sofia+Sans:wght@400;500;600;700;800",        group: "Обтекаемый минимализм",     tag: "тёплый",     note: "Обтекаемый гротеск с мягкими контурами" },
+        { id: "Manrope",           spec: "Manrope:wght@400;500;600;700;800",           group: "Обтекаемый минимализм",     tag: "чёткий",     note: "Полукруглый минимализм и ровные цифры" },
+        { id: "Mulish",            spec: "Mulish:wght@400;500;600;700;800",            group: "Обтекаемый минимализм",     tag: "воздух",     note: "Лёгкий и гладкий, без резких граней" },
+        { id: "Golos Text",        spec: "Golos+Text:wght@400;500;600;700;800",        group: "Обтекаемый минимализм",     tag: "спокойный",  note: "Плавный гуманистический интерфейсный шрифт" },
+        { id: "Exo 2",             spec: "Exo+2:wght@400;500;600;700;800",             group: "Aero Tech",                 tag: "Aero Tech",  note: "Органично-обтекаемый технологичный силуэт" },
+        { id: "Jura",              spec: "Jura:wght@400;500;600;700",                  group: "Aero Tech",                 tag: "Sony HUD",   note: "Скруглённые контуры в стиле PS / Wii" },
+        { id: "Inter",             spec: "Inter:wght@400;500;600;700;800",             group: "Классический",              tag: "старый",     note: "Стандартный шрифт оригинального Cardinal+" },
+    ];
+    const CP_BGS = [
+        { id: "waves",  name: "Стеклянные волны",   note: "Плавные Aero-ленты" },
+        { id: "prisms", name: "Скруглённые призмы", note: "Матовые фигуры" },
+        { id: "grid",   name: "Сетка и дуги",       note: "Точки + волна" },
+        { id: "plain",  name: "Без фигур",          note: "Чистый фон" },
+    ];
+    const lsGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch (e) { return d; } };
+    const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+    const getDesign = () => { const v = lsGet("cp_design", "aero"); return (v === "classic" || v === "aero-red") ? v : "aero"; };
+    const isAero = () => getDesign() !== "classic";
+    const getAccent = () => getDesign() === "aero-red" ? "cardinal" : "blue";
+    const getThemePref = () => { const v = lsGet("cp_theme", "auto"); return (v === "light" || v === "dark") ? v : "auto"; };
+    const getBg = () => { const v = lsGet("cp_bg", "waves"); return CP_BGS.some((b) => b.id === v) ? v : "waves"; };
+    const getFont = () => lsGet("cp_font", getDesign() === "classic" ? "Inter" : "Nunito");
+
+    const loadedFonts = new Set(["Nunito", "Inter"]);
+    function ensureFontLoaded(name) {
+        if (!name || loadedFonts.has(name)) return;
+        const entry = CP_FONTS.find((f) => f.id === name);
+        if (!entry) return;
+        loadedFonts.add(name);
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.href = `https://fonts.googleapis.com/css2?family=${entry.spec}&display=swap`;
+        document.head.appendChild(link);
+    }
+    function preloadAllFonts() {
+        const missing = CP_FONTS.filter((f) => !loadedFonts.has(f.id));
+        if (!missing.length) return;
+        missing.forEach((f) => loadedFonts.add(f.id));
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.href = "https://fonts.googleapis.com/css2?" + missing.map((f) => `family=${f.spec}`).join("&") + "&display=swap";
+        document.head.appendChild(link);
+    }
+    function applyFont(name) {
+        const font = name || getFont();
+        ensureFontLoaded(font);
+        root.dataset.font = font;
+        root.style.setProperty("--font", `"${font}", "Nunito", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif`);
+        if (booted) { redrawCharts(); setTimeout(updateHeroCutout, 40); }
+    }
+    function bgSvgFor(id, dark, p = "m", accent = getAccent()) {
+        const red = accent === "cardinal";
+        const strokeHi = dark
+            ? (red ? "rgba(255,155,168,0.20)" : "rgba(180,218,255,0.22)")
+            : "rgba(255,255,255,0.92)";
+        const blue1 = dark
+            ? (red ? "rgba(240,53,75,0.20)" : "rgba(38,108,240,0.22)")
+            : (red ? "rgba(240,53,75,0.11)" : "rgba(22,97,232,0.11)");
+        const blue2 = dark
+            ? (red ? "rgba(255,106,61,0.14)" : "rgba(76,147,255,0.14)")
+            : (red ? "rgba(255,106,61,0.12)" : "rgba(75,150,255,0.13)");
+        const leaf1 = dark
+            ? (red ? "rgba(255,130,90,0.10)" : "rgba(50,199,102,0.12)")
+            : (red ? "rgba(255,120,85,0.08)" : "rgba(34,180,85,0.09)");
+        const glass = dark ? "rgba(255,255,255,0.045)" : "rgba(255,255,255,0.58)";
+        if (id === "waves") {
+            return `<svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+                <defs>
+                    <linearGradient id="${p}_wG1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${blue1}"/><stop offset="60%" stop-color="${glass}"/><stop offset="100%" stop-color="${leaf1}"/></linearGradient>
+                    <linearGradient id="${p}_wG2" x1="1" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${blue2}"/><stop offset="100%" stop-color="${glass}"/></linearGradient>
+                </defs>
+                <g class="aero-anim-wave">
+                    <path d="M-80 210 C220 90 510 340 860 190 C1140 70 1320 140 1520 90 L1520 350 C1280 420 1050 280 760 390 C440 510 190 320 -80 420 Z" fill="url(#${p}_wG1)" stroke="${strokeHi}" stroke-width="1.5"/>
+                    <path d="M-100 660 C260 510 580 780 960 610 C1210 500 1370 570 1540 520 L1540 790 C1260 860 980 720 680 830 C350 940 140 760 -100 840 Z" fill="url(#${p}_wG2)" stroke="${strokeHi}" stroke-width="1.4"/>
+                </g>
+                <path class="aero-anim-drift" d="M-60 470 C300 390 620 560 1020 430 C1250 355 1380 410 1520 380" fill="none" stroke="${strokeHi}" stroke-width="2" opacity="0.85"/>
+                <path class="aero-anim-drift-r" d="M-60 495 C310 420 630 585 1030 455 C1260 380 1385 435 1520 405" fill="none" stroke="${blue1}" stroke-width="1.5"/>
+            </svg>`;
+        }
+        if (id === "prisms") {
+            return `<svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+                <defs>
+                    <linearGradient id="${p}_pG1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${glass}"/><stop offset="100%" stop-color="${blue1}"/></linearGradient>
+                    <linearGradient id="${p}_pG2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${glass}"/><stop offset="100%" stop-color="${leaf1}"/></linearGradient>
+                </defs>
+                <g class="aero-anim-drift">
+                    <rect x="-40" y="90" width="320" height="320" rx="84" transform="rotate(-14 120 250)" fill="url(#${p}_pG1)" stroke="${strokeHi}" stroke-width="1.8"/>
+                    <rect x="65" y="540" width="230" height="110" rx="55" transform="rotate(18 180 595)" fill="url(#${p}_pG2)" stroke="${strokeHi}" stroke-width="1.6"/>
+                </g>
+                <g class="aero-anim-drift-r">
+                    <rect x="1120" y="40" width="340" height="220" rx="74" transform="rotate(15 1290 150)" fill="url(#${p}_pG1)" stroke="${strokeHi}" stroke-width="1.8"/>
+                    <rect x="1060" y="520" width="380" height="380" rx="96" transform="rotate(-18 1250 710)" fill="url(#${p}_pG2)" stroke="${strokeHi}" stroke-width="1.8"/>
+                    <rect x="640" y="720" width="210" height="96" rx="48" transform="rotate(-9 745 768)" fill="${glass}" stroke="${strokeHi}" stroke-width="1.5"/>
+                </g>
+            </svg>`;
+        }
+        if (id === "grid") {
+            return `<div class="bg-dots-layer"></div>
+                <svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" style="position:absolute;inset:0">
+                    <path class="aero-anim-wave" d="M-80 740 Q380 540 820 680 T1520 560 L1520 940 L-80 940 Z" fill="${blue1}" stroke="${strokeHi}" stroke-width="1.5"/>
+                    <path class="aero-anim-drift" d="M-80 170 Q420 290 920 120 T1520 180" fill="none" stroke="${strokeHi}" stroke-width="2"/>
+                </svg>`;
+        }
+        return "";
+    }
+    function renderBackdrop() {
+        const stage = document.getElementById("bg-stage");
+        if (!stage) return;
+        const bg = getBg();
+        root.dataset.bg = bg;
+        if (!isAero() || bg === "plain") { stage.innerHTML = ""; return; }
+        stage.innerHTML = bgSvgFor(bg, root.dataset.theme === "dark", "main", getAccent());
+    }
     function applyTheme() {
+        const pref = getThemePref();
         const dark = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches;
-        root.dataset.theme = (inTelegram && tg.colorScheme) || (dark ? "dark" : "light");
+        const d = getDesign();
+        root.dataset.design = d === "classic" ? "classic" : "aero";
+        root.dataset.accent = d === "aero-red" ? "cardinal" : "blue";
+        root.dataset.theme = pref === "light" || pref === "dark" ? pref : ((inTelegram && tg.colorScheme) || (dark ? "dark" : "light"));
+        renderBackdrop();
         if (inTelegram) {
             const bg = getComputedStyle(root).getPropertyValue("--bg").trim();
             try { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); tg.setBottomBarColor && tg.setBottomBarColor(bg); } catch (e) {}
         }
+        if (booted) redrawCharts();
     }
+    function setDesign(val) {
+        const next = (val === "classic" || val === "aero-red") ? val : "aero";
+        lsSet("cp_design", next);
+        applyTheme();
+        applyFont(getFont());
+        if (booted) { buildShell(); render(true); }
+    }
+    function setThemePref(val) {
+        const next = (val === "light" || val === "dark") ? val : "auto";
+        lsSet("cp_theme", next);
+        applyTheme();
+    }
+    function setBg(val) {
+        const next = CP_BGS.some((b) => b.id === val) ? val : "waves";
+        lsSet("cp_bg", next);
+        renderBackdrop();
+    }
+    function setFont(name) {
+        lsSet("cp_font", name);
+        applyFont(name);
+    }
+
+    // Тактильные анимации Aero: стеклянный блик за курсором и водная рябь при клике
+    document.addEventListener("pointermove", (e) => {
+        if (!isAero()) return;
+        const el = e.target.closest(".btn, .btn-sm.primary, .aero-btn, .aero-bal-card, .tile");
+        if (!el) return;
+        const r = el.getBoundingClientRect();
+        el.style.setProperty("--mx", `${e.clientX - r.left}px`);
+        el.style.setProperty("--my", `${e.clientY - r.top}px`);
+    });
+    document.addEventListener("pointerdown", (e) => {
+        if (!isAero()) return;
+        const el = e.target.closest(".btn, .btn-sm, .icon-btn, .aero-btn, .tile, .nav-btn, .bg-choice");
+        if (!el || el.disabled) return;
+        const r = el.getBoundingClientRect();
+        const ring = document.createElement("span");
+        const isDarkSurface = el.classList.contains("aero-btn-ghost") || el.classList.contains("primary") ||
+            (el.classList.contains("btn") && !el.classList.contains("secondary") && !el.classList.contains("danger"));
+        ring.className = "aero-ripple" + (isDarkSurface ? "" : " dark-ring");
+        const size = Math.max(r.width, r.height) * 0.65;
+        ring.style.width = ring.style.height = size + "px";
+        ring.style.left = (e.clientX - r.left) + "px";
+        ring.style.top = (e.clientY - r.top) + "px";
+        el.appendChild(ring);
+        setTimeout(() => ring.remove(), 580);
+    });
+
+    // Плавные бегунки: сайдбар (#nav-ind), Liquid Glass таббар (#tb-lens), сегментные переключатели (.seg-thumb)
+    function positionNavIndicator() {
+        const ind = document.getElementById("nav-ind");
+        const list = document.getElementById("nav-list");
+        if (!ind || !list || !isAero()) return;
+        const act = list.querySelector(".nav-btn.active");
+        if (!act) { ind.style.opacity = "0"; return; }
+        ind.style.opacity = "1";
+        ind.style.height = act.offsetHeight + "px";
+        ind.style.transform = `translateY(${act.offsetTop}px)`;
+    }
+    function positionTabLens() {
+        const lens = document.getElementById("tb-lens");
+        const bar = document.getElementById("tabbar");
+        if (!lens || !bar || !isAero()) return;
+        const act = bar.querySelector("button.active");
+        if (!act || !act.offsetWidth) { lens.style.opacity = "0"; return; }
+        lens.style.opacity = "1";
+        lens.style.width = act.offsetWidth + "px";
+        lens.style.transform = `translateX(${act.offsetLeft}px)`;
+    }
+    function positionSegThumb(seg) {
+        if (!seg || !isAero()) return;
+        let thumb = seg.querySelector(".seg-thumb");
+        if (!thumb) {
+            thumb = document.createElement("div");
+            thumb.className = "seg-thumb";
+            seg.prepend(thumb);
+            seg.classList.add("has-thumb");
+        }
+        const act = seg.querySelector("button.active");
+        if (!act || !act.offsetWidth) { thumb.style.opacity = "0"; return; }
+        thumb.style.opacity = "1";
+        thumb.style.width = act.offsetWidth + "px";
+        thumb.style.transform = `translateX(${act.offsetLeft}px)`;
+    }
+    function initAeroSegs(scope = document) {
+        if (!isAero()) return;
+        scope.querySelectorAll(".segmented").forEach(positionSegThumb);
+    }
+
+    // Плавная перекатка цифр баланса (odometer roll) при обновлении
+    let lastShownBalance = null;
+    function animateBalanceRoll(from, to) {
+        const desk = document.getElementById("aero-bal-num");
+        const mob = document.getElementById("mob-bal-num");
+        if ((!desk && !mob) || from == null || to == null || from === to) return;
+        const start = performance.now(), dur = 480;
+        const step = (now) => {
+            const t = Math.min(1, (now - start) / dur);
+            const ease = 1 - Math.pow(1 - t, 3);
+            const v = from + (to - from) * ease;
+            const [intP, fracP] = num(v).split(",");
+            if (desk) desk.innerHTML = `${intP}${fracP ? `<span class="frac">,${fracP}</span>` : ""}<span class="cur">₽</span>`;
+            if (mob) mob.innerHTML = `${intP}${fracP ? `<span style="opacity:.7">,${fracP}</span>` : ""}<span class="cur">₽</span>`;
+            if (t < 1) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+    }
+
+    const arrowSwapHtml = () => `<span class="arrow-swap"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>`;
+
+    let heroResizeObs = null;
+    let pluginFrameObs = null;
+    function updateHeroCutout() {
+        const hero = document.getElementById("aero-desk-hero");
+        const bg = document.getElementById("aero-desk-hero-bg");
+        const notch = document.getElementById("aero-desk-hero-notch");
+        if (!hero || !bg || !notch) return;
+        const W = hero.offsetWidth, H = hero.offsetHeight;
+        if (!W || !H || window.innerWidth <= 1040) { bg.style.clipPath = ""; return; }
+        const nw = notch.offsetWidth, nh = notch.offsetHeight;
+        if (nw <= 0 || nh <= 0 || nw >= W - 60 || nh >= H - 24) { bg.style.clipPath = ""; return; }
+        const R = 28, r = 26, f = Math.min(22, Math.max(8, (H - nh) * 0.45));
+        const d = [
+            `M ${R} 0`, `L ${W - R} 0`, `A ${R} ${R} 0 0 1 ${W} ${R}`,
+            `L ${W} ${H - nh - f}`, `A ${f} ${f} 0 0 1 ${W - f} ${H - nh}`,
+            `L ${W - nw + r} ${H - nh}`, `A ${r} ${r} 0 0 0 ${W - nw} ${H - nh + r}`,
+            `L ${W - nw} ${H - f}`, `A ${f} ${f} 0 0 1 ${W - nw - f} ${H}`,
+            `L ${R} ${H}`, `A ${R} ${R} 0 0 1 0 ${H - R}`,
+            `L 0 ${R}`, `A ${R} ${R} 0 0 1 ${R} 0`, "Z"
+        ].join(" ");
+        bg.style.clipPath = `path("${d}")`;
+    }
+
     if (inTelegram) {
         tg.ready();
         tg.expand();
@@ -21,6 +281,7 @@
         tg.onEvent("themeChanged", applyTheme);
     }
     applyTheme();
+    applyFont(getFont());
     if (window.matchMedia) matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", applyTheme);
 
     // ---------- режим: мобильный / Панель ----------
@@ -44,7 +305,7 @@
     let resizeTimer;
     window.addEventListener("resize", () => {
         clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(() => { applyLayout(); redrawCharts(); }, 120);
+        resizeTimer = setTimeout(() => { applyLayout(); redrawCharts(); updateHeroCutout(); positionNavIndicator(); positionTabLens(); initAeroSegs(); }, 120);
     });
 
     function initData() {
@@ -90,6 +351,7 @@
         upload: '<path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V15"/>',
         alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>',
         plus: '<path d="M12 5v14M5 12h14"/>',
+        close: '<path d="M6 6l12 12M18 6 6 18"/>',
         image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
         inbox: '<path d="M3 13.5 5.5 5h13l2.5 8.5V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13.5h5l1.5 2.5h5l1.5-2.5h5"/>',
         tg: '<path d="m21 4-3 16-6.5-5L9 18.5V14l9-8.5-11.5 7L3 11z"/>',
@@ -211,13 +473,41 @@
         const headers = { "Content-Type": "application/json", "X-CP": "1" };
         const init = initData();
         if (init) headers["X-Init-Data"] = init;
+        const timeoutMs = Number(opts.timeout) || (opts.method === "POST" ? 45000 : 25000);
         let res, data;
-        for (let attempt = 0; ; attempt++) {
-            res = await fetch(path, { method: opts.method || "GET", headers, body: opts.body ? JSON.stringify(opts.body) : undefined, credentials: "same-origin" });
-            data = {};
-            try { data = await res.json(); } catch (e) {}
-            if (res.status === 425 && data.restarting && attempt < 120) { showReconnect(true); await new Promise((r) => setTimeout(r, 2000)); continue; }
-            break;
+        try {
+            for (let attempt = 0; ; attempt++) {
+                const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+                const tid = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : 0;
+                try {
+                    res = await fetch(path, {
+                        method: opts.method || "GET",
+                        headers,
+                        body: opts.body ? JSON.stringify(opts.body) : undefined,
+                        credentials: "same-origin",
+                        signal: ctrl ? ctrl.signal : undefined,
+                    });
+                } finally {
+                    if (tid) clearTimeout(tid);
+                }
+                data = {};
+                try { data = await res.json(); } catch (e) {}
+                if (res.status === 425 && data.restarting && attempt < 120) { showReconnect(true); await new Promise((r) => setTimeout(r, 2000)); continue; }
+                break;
+            }
+        } catch (e) {
+            showReconnect(false);
+            if (e && e.name === "AbortError") {
+                const err = new Error("Сервер не ответил вовремя — проверьте соединение и попробуйте ещё раз");
+                err.timeout = true;
+                throw err;
+            }
+            const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+            const raw = String((e && e.message) || "");
+            if (offline || /failed to fetch|load failed|networkerror/i.test(raw)) {
+                throw new Error(offline ? "Нет подключения к интернету" : "Нет связи с Cardinal — проверьте интернет и работу бота");
+            }
+            throw e;
         }
         showReconnect(false);
         if (!res.ok) {
@@ -262,7 +552,6 @@
 
     // ---------- состояние ----------
     const state = { account: null, uptime: 0, paid: 0, version: "", lastDash: null };
-    let booted = false;
     let currentTab = "home";
     let lotsSel = null;   // «Лоты», режим выбора: Set id выбранных лотов (null — режим выключен)
     let stack = [];
@@ -276,20 +565,25 @@
     const PANEL_ONLY_TABS = ["stock", "stats", "reviews", "buyers"];  // на телефоне их нет в нижнем меню
 
     function buildShell() {
-        $("tabbar").innerHTML = TABS.filter(([id]) => !PANEL_ONLY_TABS.includes(id)).map(([id, label, , ic]) =>
+        $("tabbar").innerHTML = `<div class="tb-lens" id="tb-lens"></div>` + TABS.filter(([id]) => !PANEL_ONLY_TABS.includes(id)).map(([id, label, , ic]) =>
             `<button data-tab="${id}" class="${id === currentTab ? "active" : ""}">${icon(ic)}<span>${label}</span>${id === "chats" ? `<span class="tb-cnt${chatState.unread ? " show" : ""}" id="tb-chats">${chatState.unread || ""}</span>` : ""}</button>`).join("");
+        requestAnimationFrame(positionTabLens);
 
         if (!isDesktop()) { $("sidebar").innerHTML = ""; $("topbar").innerHTML = ""; return; }
 
         const acc = state.account || {};
         $("sidebar").innerHTML = `
             <div class="brand"><div class="mark">${LOGO}</div><span class="txt">Cardinal<span class="plus">+</span></span></div>
-            ${TABS.map(([id, , label, , ic]) => `<button class="nav-btn ${id === currentTab ? "active" : ""}" data-tab="${id}">${icon(ic)}<span class="lbl">${label}</span>${id === "orders" ? `<span class="cnt" id="nav-paid">${state.paid || ""}</span>` : ""}${id === "chats" ? `<span class="cnt brand" id="nav-chats">${chatState.unread || ""}</span>` : ""}${id === "stock" ? `<span class="cnt" id="nav-stock"></span>` : ""}</button>`).join("")}
+            <div class="nav-list" id="nav-list">
+                <div class="nav-ind" id="nav-ind"></div>
+                ${TABS.map(([id, , label, , ic]) => `<button class="nav-btn ${id === currentTab ? "active" : ""}" data-tab="${id}">${icon(ic)}<span class="lbl">${label}</span>${id === "orders" && !isAero() ? `<span class="cnt" id="nav-paid">${state.paid || ""}</span>` : ""}${id === "chats" ? `<span class="cnt brand" id="nav-chats">${chatState.unread || ""}</span>` : ""}${id === "stock" ? `<span class="cnt" id="nav-stock"></span>` : ""}</button>`).join("")}
+            </div>
             <div class="spacer"></div>
             <div class="side-card"><div class="t"><span class="pulse"></span>Cardinal работает</div><span id="side-up">${state.uptime ? `${uptime(state.uptime)} · v${esc(state.version)}` : "Загрузка…"}</span></div>
             ${inTelegram ? `<button class="nav-btn" id="nav-browser">${icon("monitor")}<span class="lbl">Открыть в браузере</span></button>` : ""}
             <button class="nav-btn" id="nav-mobile">${icon("phone")}<span class="lbl">Мобильный вид</span></button>
             ${!inTelegram ? `<button class="nav-btn" id="nav-logout">${icon("logout")}<span class="lbl">Выйти</span></button>` : ""}`;
+        requestAnimationFrame(positionNavIndicator);
 
         $("topbar").innerHTML = `
             <label class="search">${icon("search")}<input id="top-q" type="search" placeholder="Поиск заказов по товару, нику, номеру…" autocomplete="off" value="${esc(ordersQuery)}"></label>
@@ -334,6 +628,7 @@
         currentTab = tab;
         stack = [];
         document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+        requestAnimationFrame(() => { positionNavIndicator(); positionTabLens(); });
         updateBackButton();
         render();
     }
@@ -362,18 +657,21 @@
             $view.innerHTML = html;
             const keep = () => window.scrollTo({ top: y, left: 0, behavior: "instant" });
             keep();
-            requestAnimationFrame(() => { keep(); $view.style.minHeight = ""; requestAnimationFrame(keep); });
+            requestAnimationFrame(() => { keep(); $view.style.minHeight = ""; initAeroSegs($view); requestAnimationFrame(keep); });
             return;
         }
         $view.innerHTML = html;
         $view.classList.remove("screen-in");
         void $view.offsetWidth;
         $view.classList.add("screen-in");
+        requestAnimationFrame(() => initAeroSegs($view));
     }
 
     function render(refresh = false, soft = false) {
         const id = ++renderId;
         stopChatTimers();
+        if (heroResizeObs) { heroResizeObs.disconnect(); heroResizeObs = null; }
+        if (pluginFrameObs) { pluginFrameObs.disconnect(); pluginFrameObs = null; }
         document.body.classList.remove("chat-open", "lots-select");
         charts.length = 0;
         removeAzIndex();
@@ -432,7 +730,19 @@
 
     // ---------- график ----------
     const charts = [];
-    function redrawCharts() { charts.forEach((c) => c.draw()); }
+    function registerChart(el, chart) {
+        chart.el = el;
+        for (let i = charts.length - 1; i >= 0; i--) {
+            if (charts[i].el === el || (charts[i].el && !charts[i].el.isConnected)) charts.splice(i, 1);
+        }
+        charts.push(chart);
+    }
+    function redrawCharts() {
+        for (let i = charts.length - 1; i >= 0; i--) {
+            if (charts[i].el && !charts[i].el.isConnected) charts.splice(i, 1);
+        }
+        charts.forEach((c) => c.draw());
+    }
 
     function niceMax(v) {
         if (v <= 0) return 1000;
@@ -521,7 +831,7 @@
                 }));
             },
         };
-        charts.push(chart);
+        registerChart(el, chart);
         chart.draw();
         return chart;
     }
@@ -556,7 +866,7 @@
                     <td><div class="who">${buyerAvatar(o.buyer)}<span>${esc(o.buyer)}</span>${o.blacklisted ? `<span class="badge refunded plain" title="В чёрном списке">ЧС</span>` : ""}</div></td>
                     <td class="muted">${esc(shortTime(o.date))}</td>
                     <td>${statusBadge(o.status)}</td>
-                    <td class="num price tnum">${money(o.price, o.currency)}</td>
+                    <td class="num price tnum">${money(o.price, o.currency)}${isAero() ? `<span class="row-chev">${icon("chevron")}</span>` : ""}</td>
                 </tr>`).join("")}</tbody>
         </table></div>`;
     const banLabel = (o) => o.blacklisted ? `${icon("check")}Убрать из чёрного списка` : `${icon("userx")}В чёрный список`;
@@ -663,6 +973,36 @@
             return `<div class="big tnum">${money(rub(day.sum))}</div><div class="cap">${esc(lbl)}<br>${day.count} ${plural(day.count, "заказ", "заказа", "заказов")}</div>`;
         };
 
+        const aero = isAero();
+        const rev = d.reviews || {};
+        const todayAvg = d.orders.today.count ? Math.round(todayRub / d.orders.today.count) : 0;
+        const heroMobileHtml = `
+            <div class="hero">
+                ${aero ? `<div class="aero-hero-art"><div class="aero-glass-plane" style="width:260px;height:200px;right:-60px;top:-90px"></div></div>` : ""}
+                <div class="top">
+                    <div class="label">${icon("wallet")}Баланс</div>
+                    ${b ? `<button class="glass refresh" id="refresh-balance" aria-label="Обновить баланс">${icon("refresh")}</button>` : ""}
+                </div>
+                <div class="amount tnum" id="mob-bal-num">${b ? `${intPart}${fracPart ? `<span style="opacity:.7">,${fracPart}</span>` : ""}<span class="cur">₽</span>` : "—"}</div>
+                <div class="foot">
+                    ${b ? `<span class="glass"><span class="k">К выводу</span>${money(b.rub_available)}</span>` : `<span class="glass">Баланс ещё загружается</span>`}
+                    ${extra.map((x) => `<span class="glass">${x}</span>`).join("")}
+                </div>
+            </div>`;
+        const gridMobileHtml = aero ? `
+            <div class="grid">
+                <div class="stat"><div class="l" style="margin:0">Выручка сегодня</div><div class="v tnum">${money(todayRub)}</div><div class="l">${d.orders.today.profit ? `прибыль ${money(d.orders.today.profit.profit)}` : `${d.orders.today.count} ${plural(d.orders.today.count, "продажа", "продажи", "продаж")}`}</div></div>
+                <div class="stat"><div class="l" style="margin:0">Продажи</div><div class="v tnum">${d.orders.today.count}</div><div class="l">${todayAvg ? `чек ${money(todayAvg)}` : "сегодня"}</div></div>
+                <button class="stat" data-push="reviews" style="text-align:left"><div class="l" style="margin:0">Отзывы</div><div class="v tnum">${rev.total ? `★ ${num(rev.avg, 1)}` : "—"}</div><div class="l" style="color:${rev.no_reply ? "var(--brand)" : "var(--muted)"}">${rev.no_reply ? `Без ответа: ${rev.no_reply}` : (rev.total ? `${rev.total} ${plural(rev.total, "отзыв", "отзыва", "отзывов")}` : "Пока нет")}</div></button>
+                <button class="stat" data-go="lots" style="text-align:left"><div class="l" style="margin:0">Активные лоты</div><div class="v tnum">${d.lots.active ?? "—"} <small>/ ${d.lots.total ?? "—"}</small></div><div class="l">Управление лотами</div></button>
+            </div>` : `
+            <div class="grid">
+                <div class="stat"><div class="ic tint-brand">${icon("trend")}</div><div><div class="v tnum">${d.orders.today.count}</div><div class="l">${plural(d.orders.today.count, "Продажа", "Продажи", "Продаж")} сегодня</div></div></div>
+                <div class="stat"><div class="ic tint-green">${icon("coins")}</div><div><div class="v tnum">${money(todayRub)}</div><div class="l">Выручка сегодня${d.orders.today.profit ? ` · прибыль ${money(d.orders.today.profit.profit)}` : ""}</div></div></div>
+                <div class="stat"><div class="ic tint-amber">${icon("clock")}</div><div><div class="v tnum">${d.orders.paid}</div><div class="l">Ждут выполнения</div></div></div>
+                <div class="stat"><div class="ic tint-blue">${icon("tag")}</div><div><div class="v tnum">${d.lots.active ?? "—"} <small>/ ${d.lots.total ?? "—"}</small></div><div class="l">Активных лотов</div></div></div>
+            </div>`;
+
         paint(`
             <div class="profile">
                 <button class="avatar" id="my-avatar" aria-label="Профиль на FunPay">${avatarInner(acc, 1)}</button>
@@ -675,24 +1015,8 @@
             </div>
 
             ${guardBanner(d.guard)}${healthBanner(d.health)}${updBanner(d.plus_update)}
-            <div class="hero">
-                <div class="top">
-                    <div class="label">${icon("wallet")}Баланс</div>
-                    ${b ? `<button class="glass refresh" id="refresh-balance" aria-label="Обновить баланс">${icon("refresh")}</button>` : ""}
-                </div>
-                <div class="amount tnum">${b ? `${intPart}${fracPart ? `<span style="opacity:.7">,${fracPart}</span>` : ""}<span class="cur">₽</span>` : "—"}</div>
-                <div class="foot">
-                    ${b ? `<span class="glass"><span class="k">К выводу</span>${money(b.rub_available)}</span>` : `<span class="glass">Баланс ещё загружается</span>`}
-                    ${extra.map((x) => `<span class="glass">${x}</span>`).join("")}
-                </div>
-            </div>
-
-            <div class="grid">
-                <div class="stat"><div class="ic tint-brand">${icon("trend")}</div><div><div class="v tnum">${d.orders.today.count}</div><div class="l">${plural(d.orders.today.count, "Продажа", "Продажи", "Продаж")} сегодня</div></div></div>
-                <div class="stat"><div class="ic tint-green">${icon("coins")}</div><div><div class="v tnum">${money(todayRub)}</div><div class="l">Выручка сегодня${d.orders.today.profit ? ` · прибыль ${money(d.orders.today.profit.profit)}` : ""}</div></div></div>
-                <div class="stat"><div class="ic tint-amber">${icon("clock")}</div><div><div class="v tnum">${d.orders.paid}</div><div class="l">Ждут выполнения</div></div></div>
-                <div class="stat"><div class="ic tint-blue">${icon("tag")}</div><div><div class="v tnum">${d.lots.active ?? "—"} <small>/ ${d.lots.total ?? "—"}</small></div><div class="l">Активных лотов</div></div></div>
-            </div>
+            ${heroMobileHtml}
+            ${gridMobileHtml}
             ${d.orders.error ? `<div class="note">Не удалось загрузить заказы: ${esc(d.orders.error)}</div>` : ""}
             <div style="margin-top:14px">${planBoxHtml(d.plan)}</div>
 
@@ -744,6 +1068,10 @@
         const fs = $("fullscreen");
         if (fs) fs.addEventListener("click", goFullscreen);
         bindBalanceRefresh(alive);
+        if (b && b.rub != null) {
+            if (aero && lastShownBalance != null && lastShownBalance !== b.rub) animateBalanceRoll(lastShownBalance, b.rub);
+            lastShownBalance = b.rub;
+        }
     }
 
     function bindBalanceRefresh(alive) {
@@ -801,7 +1129,89 @@
                 <div class="hint">Нажмите на день на графике, чтобы увидеть подробности.</div>`;
         };
 
-        paint(`
+        const aero = isAero();
+        const rev = d.reviews || {};
+        const todayAvg = d.orders.today.count ? Math.round(todayRub / d.orders.today.count) : 0;
+        const [balInt, balFrac] = b ? num(b.rub).split(",") : ["—"];
+
+        const topDesktopHtml = aero ? `
+            ${guardBanner(d.guard)}${healthBanner(d.health)}${updBanner(d.plus_update)}
+            <section class="aero-hero" id="aero-desk-hero">
+                <div class="aero-hero-bg" id="aero-desk-hero-bg">
+                    <div class="aero-hero-art">
+                        <div class="aero-glass-plane"></div>
+                        <div class="aero-glass-plane-2"></div>
+                        <svg viewBox="0 0 1200 320" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;opacity:.45">
+                            <defs><linearGradient id="aeroCloudMist" x1="0" y1="1" x2="0.4" y2="0"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/><stop offset="48%" stop-color="#DCEBFF" stop-opacity="0.18"/><stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient></defs>
+                            <path d="M0 320 L0 250 Q160 205 310 235 T640 212 T980 245 L1200 215 L1200 320 Z" fill="url(#aeroCloudMist)"/>
+                        </svg>
+                    </div>
+                </div>
+                <div class="aero-hero-grid">
+                    <div class="aero-hero-left">
+                        <div class="aero-hero-eyebrow">
+                            <span class="aero-hero-dot"></span>
+                            <span>${esc(dateStr[0].toUpperCase() + dateStr.slice(1))}</span>
+                            <span style="opacity:.5">·</span>
+                            <span>${allOn ? "Автоматизация активна" : "Часть автоматизации выключена"}</span>
+                        </div>
+                        <h1>${greeting()}, ${esc(acc.username || "продавец")}</h1>
+                        <div class="aero-hero-sub">${d.waiting ? `${d.waiting} ${plural(d.waiting, "покупатель ждёт", "покупателя ждут", "покупателей ждут")} ответа в чате · ` : ""}Аптайм ${uptime(d.uptime)} · плагины ${d.plugins.enabled} из ${d.plugins.total}.</div>
+                        <div class="aero-hero-acts">
+                            <button class="aero-btn aero-btn-white" data-go="chats">
+                                <span>Открыть чаты</span>
+                                ${d.waiting ? `<span class="cnt-pill">${d.waiting}</span>` : ""}
+                                ${arrowSwapHtml()}
+                            </button>
+                            <button class="aero-btn aero-btn-ghost" data-go="lots">
+                                <span>Лоты и цены</span>
+                                ${arrowSwapHtml()}
+                            </button>
+                            <button class="aero-btn aero-btn-ghost" id="reload-home" title="Обновить данные">
+                                ${icon("refresh")}
+                                <span>${hm(state.lastDash)}</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="aero-hero-notch" id="aero-desk-hero-notch">
+                        <div class="aero-bal-card">
+                            <div class="aero-bal-top">
+                                <span>Баланс FunPay</span>
+                                ${b ? `<button class="icon-btn" id="refresh-balance" style="width:30px;height:30px" title="Обновить баланс">${icon("refresh")}</button>` : ""}
+                            </div>
+                            <div class="aero-bal-num tnum" id="aero-bal-num">${b ? `${balInt}${balFrac ? `<span class="frac">,${balFrac}</span>` : ""}<span class="cur">₽</span>` : "—"}</div>
+                            <div class="aero-bal-pills">
+                                ${b ? `<span class="aero-bal-pill green">К выводу ${money(b.rub_available)}</span>` : `<span class="aero-bal-pill">Загружается…</span>`}
+                                ${b && b.usd ? `<span class="aero-bal-pill">$${num(b.usd)}</span>` : ""}
+                                ${b && b.eur ? `<span class="aero-bal-pill">€${num(b.eur)}</span>` : ""}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <div class="kpis">
+                <div class="kpi aero-kpi">
+                    <div class="h"><span>Выручка сегодня</span></div>
+                    <div class="v tnum">${money(todayRub)}</div>
+                    <div class="f">${deltaBadge(todayRub, yRub, " к вчера")}${d.orders.today.profit ? `<span class="muted" title="Чистая прибыль: выручка минус себестоимость">прибыль ${money(d.orders.today.profit.profit)}</span>` : ""}</div>
+                </div>
+                <div class="kpi aero-kpi">
+                    <div class="h"><span>Продажи сегодня</span></div>
+                    <div class="v tnum">${d.orders.today.count}</div>
+                    <div class="f">${todayAvg ? `Средний чек <b style="color:var(--text)">${money(todayAvg)}</b>` : "Сегодня без продаж"}</div>
+                </div>
+                <div class="kpi aero-kpi">
+                    <div class="h"><span>Отзывы</span>${rev.total ? `<span style="color:var(--amber);font-weight:700">★ ${num(rev.avg, 1)}</span>` : ""}</div>
+                    <div class="v tnum">${rev.total ?? 0}</div>
+                    <div class="f"><button class="btn-sm" data-go="reviews" style="padding:4px 11px;font-size:12px"><span>${rev.no_reply ? `Без ответа: ${rev.no_reply}` : "Открыть отзывы"}</span>${arrowSwapHtml()}</button></div>
+                </div>
+                <div class="kpi aero-kpi">
+                    <div class="h"><span>Активные лоты</span><span class="tnum" style="color:var(--text-2);font-weight:650">${lotsPct}%</span></div>
+                    <div class="v tnum">${d.lots.active ?? "—"} <small>/ ${d.lots.total ?? "—"}</small></div>
+                    <div class="f"><div class="bar-t"><i style="width:${lotsPct}%"></i></div></div>
+                </div>
+            </div>` : `
             <div class="d-head">
                 <div>
                     <div class="date">${esc(dateStr[0].toUpperCase() + dateStr.slice(1))}</div>
@@ -842,7 +1252,10 @@
                     <div class="v tnum">${d.lots.active ?? "—"} <small>из ${d.lots.total ?? "—"}</small></div>
                     <div class="f"><div class="bar-t"><i style="width:${lotsPct}%"></i></div>${lotsPct}%<button class="btn-sm" data-go="lots" style="padding:4px 9px;font-size:12.5px">Управлять</button></div>
                 </div>
-            </div>
+            </div>`;
+
+        paint(`
+            ${topDesktopHtml}
             ${d.orders.error ? `<div class="error-box" style="margin-bottom:14px">${icon("alert")}<div>Не удалось загрузить заказы: ${esc(d.orders.error)}</div></div>` : ""}
             ${planBoxHtml(d.plan)}
 
@@ -892,6 +1305,19 @@
             </div>`);
 
         if (week.length) createChart($("d-chart"), week, { height: 260, onSelect: (i) => { $("day-panel").innerHTML = dayPanel(i); } });
+        if (aero) {
+            if (heroResizeObs) { heroResizeObs.disconnect(); heroResizeObs = null; }
+            requestAnimationFrame(updateHeroCutout);
+            const heroEl = $("aero-desk-hero");
+            if (heroEl && typeof ResizeObserver !== "undefined") {
+                heroResizeObs = new ResizeObserver(updateHeroCutout);
+                heroResizeObs.observe(heroEl);
+            }
+            if (b && b.rub != null) {
+                if (lastShownBalance != null && lastShownBalance !== b.rub) animateBalanceRoll(lastShownBalance, b.rub);
+                lastShownBalance = b.rub;
+            }
+        }
         $view.querySelectorAll("[data-modsw]").forEach((inp) => inp.addEventListener("change", (e) => {
             e.preventDefault();
             inp.checked = !inp.checked;  // переключит toggleModule
@@ -912,7 +1338,51 @@
     // ---------- Заказы ----------
     let ordersFilter = "";
     let ordersQuery = "";
+    let ordersPeriod = "";       // "", "today", "7", "30", "custom"
+    let ordersFrom = "";
+    let ordersTo = "";
+    let ordersCat = "";
+    let ordersMin = "";
+    let ordersMax = "";
+    let ordersSort = "new";      // "new", "old", "price_desc", "price_asc"
+    let ordersPanelOpen = false;
     let selectedOrderId = null;
+
+    function ordersActiveFilterCount() {
+        let n = 0;
+        if (ordersPeriod) n++;
+        if (ordersCat) n++;
+        if (ordersMin !== "") n++;
+        if (ordersMax !== "") n++;
+        if (ordersSort !== "new") n++;
+        return n;
+    }
+
+    function exportOrdersCsv(items) {
+        if (!items.length) return toast("Нет заказов для выгрузки", "err");
+        const st = { paid: "Оплачен", closed: "Закрыт", refunded: "Возврат", partially_refunded: "Частичный возврат" };
+        const rows = [["Дата", "Номер", "Товар", "Покупатель", "Кол-во", "Сумма", "Валюта", "Статус", "Категория"]];
+        for (const o of items) {
+            rows.push([
+                o.date ? o.date.replace("T", " ").slice(0, 16) : "",
+                o.id || "",
+                o.description || "",
+                o.buyer || "",
+                o.amount || 1,
+                String(o.price ?? 0).replace(".", ","),
+                o.currency || "₽",
+                st[o.status] || o.status || "",
+                o.subcategory || "",
+            ]);
+        }
+        const csv = "\uFEFF" + rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+        a.download = `cardinal-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        toast(`Выгружено в CSV: ${num(items.length, 0)} ${plural(items.length, "заказ", "заказа", "заказов")}`);
+    }
 
     async function renderOrders(_, alive, refresh = false) {
         const desk = isDesktop();
@@ -926,29 +1396,173 @@
         const counts = d.counts || {};
         state.paid = counts.paid || 0;
         updateChrome();
+
+        const cats = [...new Set(all.map((o) => o.subcategory).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
+        if (ordersCat && !cats.includes(ordersCat)) ordersCat = "";
+
         const chips = [["", "Все"], ["paid", "Ждут"], ["closed", "Закрытые"], ["refunded", "Возвраты"]];
         const chipsHtml = `<div class="chips">${chips.map(([v, l]) => `<button class="chip ${v === ordersFilter ? "active" : ""}" data-f="${v}">${l}<span class="n">${counts[v] || 0}</span></button>`).join("")}</div>`;
-        const searchHtml = `<label class="search">${icon("search")}<input id="q" type="search" placeholder="Поиск по товару, нику или номеру" value="${esc(ordersQuery)}" autocomplete="off"></label>`;
+        const searchHtml = `<label class="search">${icon("search")}<input id="q" type="search" placeholder="Поиск по товару, нику, номеру или категории" value="${esc(ordersQuery)}" autocomplete="off"></label>`;
         const sub = `${all.length} ${plural(all.length, "заказ", "заказа", "заказов")} за последнее время`;
-        const reloadBtn = `<button class="icon-btn" id="reload" aria-label="Обновить">${icon("refresh")}</button>`;
+        const fc = ordersActiveFilterCount();
+        const headBtns = `<div style="display:flex;gap:8px;align-items:center">
+            <button class="btn-sm" id="ord-csv" title="Выгрузить выбранные заказы в CSV для Excel">${icon("upload")}<span>CSV</span></button>
+            <button class="icon-btn" id="reload" aria-label="Обновить">${icon("refresh")}</button></div>`;
+        const filterToggleBtn = `<button class="btn-sm ord-ftog ${ordersPanelOpen || fc ? "on" : ""}" id="ord-ftog">${icon("sliders")}<span>Фильтры</span><span class="n" id="ord-fc" ${fc ? "" : "hidden"}>${fc}</span></button>`;
+
+        const panelHtml = `<div class="lots-panel ord-panel" id="ord-panel" ${ordersPanelOpen ? "" : "hidden"}>
+            <div class="lf-grid">
+                <div class="lf-field"><label for="of-period">Период</label>
+                    <select id="of-period">
+                        <option value="" ${ordersPeriod === "" ? "selected" : ""}>За всё время</option>
+                        <option value="today" ${ordersPeriod === "today" ? "selected" : ""}>Сегодня</option>
+                        <option value="7" ${ordersPeriod === "7" ? "selected" : ""}>Последние 7 дней</option>
+                        <option value="30" ${ordersPeriod === "30" ? "selected" : ""}>Последние 30 дней</option>
+                        <option value="custom" ${ordersPeriod === "custom" ? "selected" : ""}>Выбрать даты…</option>
+                    </select></div>
+                <div class="lf-field"><label for="of-cat">Категория</label>
+                    <select id="of-cat"><option value="">Все категории (${cats.length})</option>
+                        ${cats.map((c) => `<option value="${esc(c)}" ${ordersCat === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+                    </select></div>
+                <div class="lf-field"><label>Сумма</label>
+                    <div class="lf-range">
+                        <input id="of-pmin" type="number" inputmode="decimal" min="0" placeholder="От" value="${esc(ordersMin)}">
+                        <span>—</span>
+                        <input id="of-pmax" type="number" inputmode="decimal" min="0" placeholder="До" value="${esc(ordersMax)}">
+                    </div></div>
+                <div class="lf-field"><label for="of-sort">Сортировка</label>
+                    <select id="of-sort">
+                        <option value="new" ${ordersSort === "new" ? "selected" : ""}>Сначала новые</option>
+                        <option value="old" ${ordersSort === "old" ? "selected" : ""}>Сначала старые</option>
+                        <option value="price_desc" ${ordersSort === "price_desc" ? "selected" : ""}>Сначала дорогие</option>
+                        <option value="price_asc" ${ordersSort === "price_asc" ? "selected" : ""}>Сначала дешёвые</option>
+                    </select></div>
+            </div>
+            <div class="lf-grid ord-dates" id="of-dates" ${ordersPeriod === "custom" ? "" : "hidden"} style="margin-top:10px">
+                <div class="lf-field"><label for="of-from">Дата с</label><input id="of-from" type="date" value="${esc(ordersFrom)}"></div>
+                <div class="lf-field"><label for="of-to">Дата по</label><input id="of-to" type="date" value="${esc(ordersTo)}"></div>
+            </div>
+        </div>`;
+
+        const controlsHtml = desk
+            ? `<div class="toolbar ord-toolbar">${searchHtml}${chipsHtml}${filterToggleBtn}</div>${panelHtml}<div class="lots-tags" id="ord-tags"></div><div class="ord-sum" id="ord-sum"></div>`
+            : `${searchHtml}<div class="ord-m-bar">${chipsHtml}${filterToggleBtn}</div>${panelHtml}<div class="lots-tags" id="ord-tags"></div><div class="ord-sum" id="ord-sum"></div>`;
 
         if (desk) {
-            paint(`${pageHead("Заказы", sub, reloadBtn)}
-                <div class="toolbar">${searchHtml}${chipsHtml}</div>
+            paint(`${pageHead("Заказы", sub, headBtns)}${controlsHtml}
                 <div class="orders-layout">
                     <div class="panel" id="orders-list" style="padding:12px 8px 6px"></div>
                     <div class="panel detail sticky" id="order-detail"></div>
                 </div>`);
         } else {
-            paint(`${pageHead("Заказы", sub, reloadBtn)}${searchHtml}${chipsHtml}<div id="orders-list"></div>`);
+            paint(`${pageHead("Заказы", sub, headBtns)}${controlsHtml}<div id="orders-list"></div>`);
         }
 
         const listEl = $("orders-list");
+        const orderTime = (o) => (o.date ? Date.parse(o.date) || 0 : 0);
         const filtered = () => {
             const q = ordersQuery.trim().toLowerCase();
-            return all.filter((o) => (!ordersFilter || o.status === ordersFilter) &&
-                (!q || [o.description, o.buyer, o.id, o.subcategory].some((x) => String(x || "").toLowerCase().includes(q))));
+            const nowMs = Date.now();
+            const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
+            const minV = ordersMin !== "" ? Number(ordersMin) : null;
+            const maxV = ordersMax !== "" ? Number(ordersMax) : null;
+            const fromMs = ordersPeriod === "custom" && ordersFrom ? Date.parse(ordersFrom + "T00:00:00") : null;
+            const toMs = ordersPeriod === "custom" && ordersTo ? Date.parse(ordersTo + "T23:59:59.999") : null;
+
+            const out = all.filter((o) => {
+                if (ordersFilter && o.status !== ordersFilter) return false;
+                if (ordersCat && (o.subcategory || "") !== ordersCat) return false;
+                const pr = Number(o.price || 0);
+                if (minV !== null && !Number.isNaN(minV) && pr < minV) return false;
+                if (maxV !== null && !Number.isNaN(maxV) && pr > maxV) return false;
+                if (ordersPeriod) {
+                    const t = orderTime(o);
+                    if (!t) return false;
+                    if (ordersPeriod === "today" && t < startToday.getTime()) return false;
+                    if (ordersPeriod === "7" && t < nowMs - 7 * 86400000) return false;
+                    if (ordersPeriod === "30" && t < nowMs - 30 * 86400000) return false;
+                    if (fromMs && t < fromMs) return false;
+                    if (toMs && t > toMs) return false;
+                }
+                if (q && ![o.description, o.buyer, o.id, o.subcategory].some((x) => String(x || "").toLowerCase().includes(q))) return false;
+                return true;
+            });
+            if (ordersSort === "old") out.sort((a, b) => orderTime(a) - orderTime(b));
+            else if (ordersSort === "price_desc") out.sort((a, b) => Number(b.price || 0) - Number(a.price || 0));
+            else if (ordersSort === "price_asc") out.sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
+            else out.sort((a, b) => orderTime(b) - orderTime(a));
+            return out;
         };
+
+        const renderTags = (items) => {
+            const box = $("ord-tags");
+            const badge = $("ord-fc");
+            const btn = $("ord-ftog");
+            const c = ordersActiveFilterCount();
+            if (badge) { badge.textContent = c; badge.hidden = !c; }
+            if (btn) btn.classList.toggle("on", ordersPanelOpen || c > 0);
+            if (!box) return;
+            const tags = [];
+            const pNames = { today: "Сегодня", "7": "7 дней", "30": "30 дней", custom: `${ordersFrom || "…"} — ${ordersTo || "…"}` };
+            if (ordersPeriod) tags.push(["period", `Период: ${pNames[ordersPeriod] || ordersPeriod}`]);
+            if (ordersCat) tags.push(["cat", `Категория: ${ordersCat}`]);
+            if (ordersMin !== "" || ordersMax !== "") tags.push(["price", `Сумма: ${ordersMin || "0"} – ${ordersMax || "∞"}`]);
+            if (ordersSort !== "new") {
+                const sNames = { old: "Сначала старые", price_desc: "Дороже", price_asc: "Дешевле" };
+                tags.push(["sort", sNames[ordersSort]]);
+            }
+            const hasAny = tags.length || ordersFilter || ordersQuery.trim();
+            if (!hasAny) { box.innerHTML = ""; return; }
+            box.innerHTML = `<span class="lt-count">Найдено: <b>${items.length}</b> из ${all.length}</span>`
+                + tags.map(([k, l]) => `<button type="button" class="lt-tag" data-orm="${k}">${esc(l)}<span>×</span></button>`).join("")
+                + `<button type="button" class="lt-reset" id="ord-reset">Сбросить</button>`;
+            box.querySelectorAll("[data-orm]").forEach((b) => b.addEventListener("click", () => {
+                const k = b.dataset.orm;
+                if (k === "period") { ordersPeriod = ""; ordersFrom = ""; ordersTo = ""; $("of-period").value = ""; $("of-dates").hidden = true; }
+                if (k === "cat") { ordersCat = ""; $("of-cat").value = ""; }
+                if (k === "price") { ordersMin = ""; ordersMax = ""; $("of-pmin").value = ""; $("of-pmax").value = ""; }
+                if (k === "sort") { ordersSort = "new"; $("of-sort").value = "new"; }
+                draw();
+            }));
+            const rst = $("ord-reset");
+            if (rst) rst.addEventListener("click", () => {
+                ordersFilter = ""; ordersQuery = ""; ordersPeriod = ""; ordersFrom = ""; ordersTo = "";
+                ordersCat = ""; ordersMin = ""; ordersMax = ""; ordersSort = "new";
+                $("q").value = ""; $("of-period").value = ""; $("of-dates").hidden = true;
+                $("of-cat").value = ""; $("of-pmin").value = ""; $("of-pmax").value = ""; $("of-sort").value = "new";
+                $view.querySelectorAll("[data-f]").forEach((x) => x.classList.toggle("active", x.dataset.f === ""));
+                draw();
+            });
+        };
+
+        const renderSummary = (items) => {
+            const box = $("ord-sum");
+            if (!box) return;
+            if (!items.length) { box.innerHTML = ""; return; }
+            const valid = items.filter((o) => o.status !== "refunded" && o.status !== "partially_refunded");
+            const rev = {};
+            for (const o of valid) {
+                const cur = o.currency || "₽";
+                rev[cur] = (rev[cur] || 0) + Number(o.price || 0);
+            }
+            const currencies = Object.entries(rev).sort((a, b) => b[1] - a[1]);
+            const mainCur = currencies.length ? currencies[0][0] : "₽";
+            const mainSum = currencies.length ? currencies[0][1] : 0;
+            const mainCnt = valid.filter((o) => (o.currency || "₽") === mainCur).length;
+            const avg = mainCnt ? mainSum / mainCnt : 0;
+            const paidCnt = items.filter((o) => o.status === "paid").length;
+            const refCnt = items.length - valid.length;
+            const refPct = items.length ? Math.round((refCnt / items.length) * 100) : 0;
+            const revHtml = currencies.length
+                ? currencies.map(([cur, v], i) => i ? `<small>+ ${money(v, cur)}</small>` : money(v, cur)).join(" ")
+                : money(0, "₽");
+            box.innerHTML = `
+                <div class="ord-s-tile"><div class="k">Выбрано заказов</div><div class="v tnum">${num(items.length, 0)}</div><div class="s">${paidCnt ? `ждут: ${paidCnt}` : "активных нет"}</div></div>
+                <div class="ord-s-tile main"><div class="k">Выручка</div><div class="v tnum">${revHtml}</div><div class="s">без учёта возвратов</div></div>
+                <div class="ord-s-tile"><div class="k">Средний чек</div><div class="v tnum">${money(avg, mainCur)}</div><div class="s">по ${mainCnt} ${plural(mainCnt, "заказу", "заказам", "заказам")}</div></div>
+                <div class="ord-s-tile"><div class="k">Возвраты</div><div class="v tnum ${refCnt ? "red-t" : ""}">${num(refCnt, 0)}</div><div class="s">${refPct}% от выборки</div></div>`;
+        };
+
         const showDetail = (o) => {
             const el = $("order-detail");
             if (!el) return;
@@ -957,11 +1571,17 @@
             bindOrderActions(el, o, onBan);
         };
         const onBan = (buyer, flag) => { all.forEach((x) => { if (x.buyer === buyer) x.blacklisted = flag; }); draw(); };
+        let lastFiltered = [];
         const draw = () => {
             const items = filtered();
+            lastFiltered = items;
+            renderTags(items);
+            renderSummary(items);
+            const csvBtn = $("ord-csv");
+            if (csvBtn) csvBtn.disabled = !items.length;
             const q = ordersQuery.trim();
             if (!items.length) {
-                listEl.innerHTML = emptyBox("inbox", q ? "Ничего не нашлось" : "Здесь пусто", q ? "Попробуйте другой запрос" : "Заказов с таким статусом нет");
+                listEl.innerHTML = emptyBox("inbox", q || ordersActiveFilterCount() ? "Ничего не нашлось" : "Здесь пусто", q || ordersActiveFilterCount() ? "Попробуйте изменить или сбросить фильтры" : "Заказов с таким статусом нет");
                 showDetail(null);
                 return;
             }
@@ -999,6 +1619,24 @@
             if (top) top.value = ordersQuery;
             draw();
         });
+        $("ord-ftog").addEventListener("click", () => {
+            haptic("light");
+            ordersPanelOpen = !ordersPanelOpen;
+            $("ord-panel").hidden = !ordersPanelOpen;
+            $("ord-ftog").classList.toggle("on", ordersPanelOpen || ordersActiveFilterCount() > 0);
+        });
+        $("of-period").addEventListener("change", (e) => {
+            ordersPeriod = e.target.value;
+            $("of-dates").hidden = ordersPeriod !== "custom";
+            draw();
+        });
+        $("of-from").addEventListener("change", (e) => { ordersFrom = e.target.value; draw(); });
+        $("of-to").addEventListener("change", (e) => { ordersTo = e.target.value; draw(); });
+        $("of-cat").addEventListener("change", (e) => { ordersCat = e.target.value; draw(); });
+        $("of-pmin").addEventListener("input", (e) => { ordersMin = e.target.value.trim(); draw(); });
+        $("of-pmax").addEventListener("input", (e) => { ordersMax = e.target.value.trim(); draw(); });
+        $("of-sort").addEventListener("change", (e) => { ordersSort = e.target.value; draw(); });
+        $("ord-csv").addEventListener("click", () => { haptic("light"); exportOrdersCsv(lastFiltered); });
         $("reload").addEventListener("click", () => { haptic(); renderOrders(null, alive, true); });
     }
 
@@ -1020,68 +1658,174 @@
         $view.querySelectorAll("[data-shop]").forEach((b) => b.addEventListener("click", () => { haptic(); openTgLink(b.dataset.shop); }));
     }
 
+    let pluginsQuery = "";
+    let pluginsFilter = "all";  // "all" | "on" | "off" | "ui" | "warn"
+    let pluginsSort = "status"; // "status" | "name" | "ui"
+
+    const pluginNeedsAttention = (p) => !!(
+        (p.warnings && p.warnings.length) ||
+        p.pending_update ||
+        (p.license && !p.license.ok)
+    );
+
     async function renderPlugins(_, alive) {
         const desk = isDesktop();
-        paint(pageHead("Плагины") + (desk ? `<div class="p-grid">${sk(170, 0)}${sk(170, 0)}${sk(170, 0)}</div>` : `<div class="summary">${sk(64, 0)}${sk(64, 0)}</div>` + sk(76 * 3)));
+        paint(pageHead("Плагины") + `<div class="pl-stats">${sk(82, 0).repeat(desk ? 4 : 2)}</div>` + `<div class="p-grid">${sk(176, 0).repeat(desk ? 3 : 2)}</div>`);
         let d;
         try { d = await api("/api/plugins"); } catch (e) { if (alive()) paint(pageHead("Плагины") + errorBox(e)); return; }
         if (!alive()) return;
 
-        if (!d.plugins.length) {
-            paint(pageHead("Плагины") + emptyBox("puzzle", "Плагинов пока нет", "Установите плагин из файла .py — он заработает сразу, без перезапуска Cardinal")
-                + `<div style="display:flex;justify-content:center;margin-top:-26px">${installBtn()}</div>` + shopsHtml());
+        const all = d.plugins || [];
+        const headRight = `<div style="display:flex;gap:8px;align-items:center">
+            ${installBtn(!desk)}
+            <button class="icon-btn" id="pl-reload" title="Обновить список" aria-label="Обновить">${icon("refresh")}</button></div>`;
+
+        if (!all.length) {
+            paint(pageHead("Плагины", "", headRight) + emptyBox("puzzle", "Плагинов пока нет", "Установите плагин из файла .py — он заработает сразу, без перезапуска Cardinal")
+                + `<div style="display:flex;justify-content:center;margin-top:-24px">${installBtn()}</div>` + shopsHtml());
             bindInstall();
             bindShops();
+            $("pl-reload").addEventListener("click", () => { haptic(); render(true); });
             return;
         }
-        const enabled = d.plugins.filter((p) => p.enabled).length;
-        const withUi = d.plugins.filter((p) => p.has_ui).length;
-        const sub = `${d.plugins.length} ${plural(d.plugins.length, "плагин", "плагина", "плагинов")} · включено ${enabled} · с интерфейсом ${withUi}`;
-        const note = `<div class="note">Плагины с меткой <b>UI</b> настраиваются прямо здесь. Остальные — через бота, как в обычном Cardinal.</div>`;
 
-        if (desk) {
-            paint(`${pageHead("Плагины", sub, installBtn())}
-                <div class="p-grid">${d.plugins.map((p) => `
-                    <div class="p-card ${p.enabled ? "" : "off"}" data-uuid="${esc(p.uuid)}">
-                        <div class="top">
-                            <div class="p-icon">${esc(p.icon)}</div>
-                            <div style="flex:1;min-width:0"><div class="name">${esc(p.name)}${p.has_ui ? `<span class="badge ui plain">UI</span>` : ""}${warnBadge(p)}${pendBadge(p)}${licBadge(p)}</div><div class="ver">v${esc(p.version)} · ${credLink(p.credits)}</div></div>
-                            <span data-stop>${sw(`data-toggle="${esc(p.uuid)}"`, p.enabled)}</span>
-                        </div>
-                        <div class="desc">${esc(p.description || "Без описания")}</div>
-                        <div class="foot"><span>${p.has_ui ? "Настройки в приложении" : p.has_tg_settings ? "Настройки в боте" : "Без настроек"}</span><span style="color:var(--brand);font-weight:600;display:inline-flex;align-items:center">Открыть${icon("chevron")}</span></div>
-                    </div>`).join("")}</div>${note}${shopsHtml()}`);
-        } else {
-            paint(`${pageHead("Плагины", `${d.plugins.length} ${plural(d.plugins.length, "плагин", "плагина", "плагинов")} установлено`, installBtn(true))}
-                <div class="summary">
-                    <div class="stat"><div class="ic tint-green">${icon("check")}</div><div><div class="v tnum" id="cnt-on">${enabled}</div><div class="l">Включено</div></div></div>
-                    <div class="stat"><div class="ic tint-brand">${icon("sparkle")}</div><div><div class="v tnum">${withUi}</div><div class="l">С UI</div></div></div>
+        const pendingList = all.filter((p) => p.pending_update);
+        const pendingBanner = pendingList.length ? `<div class="banner upd-banner" style="margin-bottom:14px">
+            <div class="ring">${icon("refresh")}</div>
+            <div class="grow"><div class="t">Ждут перезапуска: ${pendingList.length} ${plural(pendingList.length, "плагин", "плагина", "плагинов")}</div>
+            <div class="s">${esc(pendingList.map((p) => `${p.name} v${p.pending_update.version}`).join(", "))}</div></div>
+            <button class="btn-sm primary" id="pl-restart-all">${icon("refresh")}<span>Перезапустить</span></button></div>` : "";
+
+        const sub = `${all.length} ${plural(all.length, "плагин", "плагина", "плагинов")} · ${all.filter((p) => p.enabled).length} вкл. · ${all.filter((p) => p.has_ui).length} с интерфейсом`;
+        const searchHtml = `<label class="search">${icon("search")}<input id="pl-q" type="search" placeholder="Поиск по названию, описанию, автору или /команде" value="${esc(pluginsQuery)}" autocomplete="off"></label>`;
+        const sortHtml = `<select class="pl-sort" id="pl-sort" aria-label="Сортировка">
+            <option value="status" ${pluginsSort === "status" ? "selected" : ""}>Сначала включённые</option>
+            <option value="ui" ${pluginsSort === "ui" ? "selected" : ""}>Сначала с UI</option>
+            <option value="name" ${pluginsSort === "name" ? "selected" : ""}>По алфавиту (А–Я)</option>
+        </select>`;
+
+        paint(`${pageHead("Плагины", sub, headRight)}
+            ${pendingBanner}
+            <div class="pl-stats" id="pl-stats"></div>
+            <div class="${desk ? "toolbar pl-toolbar" : "pl-m-tools"}">
+                ${searchHtml}
+                <div class="pl-ctrl-row"><div id="pl-chips" class="pl-chips-wrap"></div>${sortHtml}</div>
+            </div>
+            <div id="pl-grid-wrap"></div>
+            <div class="note">Плагины с меткой <b>UI</b> настраиваются прямо здесь. Остальные — через бота, как в обычном Cardinal.</div>
+            ${shopsHtml()}`);
+
+        const cardHtml = (p) => {
+            const cmds = Object.keys(p.commands || {});
+            const cmdRow = cmds.length ? `<div class="p-cmds">${cmds.slice(0, 3).map((c) => `<span>/${esc(c)}</span>`).join("")}${cmds.length > 3 ? `<span>+${cmds.length - 3}</span>` : ""}</div>` : "";
+            const cap = p.has_page ? "Веб-панель" : p.has_ui ? "Настройки здесь" : p.has_tg_settings ? "Настройки в боте" : "Без настроек";
+            const att = pluginNeedsAttention(p);
+            return `<div class="p-card ${p.enabled ? "" : "off"}${att ? " att" : ""}" data-uuid="${esc(p.uuid)}" role="button">
+                <div class="top">
+                    <div class="p-icon ${p.enabled ? "on" : ""}">${esc(p.icon)}</div>
+                    <div class="p-head">
+                        <div class="name"><span class="txt">${esc(p.name)}</span></div>
+                        <div class="ver"><span class="p-dot ${p.enabled ? "on" : ""}"></span>v${esc(p.version)} · ${credLink(p.credits)}</div>
+                    </div>
+                    <span data-stop>${sw(`data-toggle="${esc(p.uuid)}"`, p.enabled)}</span>
                 </div>
-                <div class="list">${d.plugins.map((p) => `
-                    <div class="plugin-card clickable item ${p.enabled ? "" : "off"}" data-uuid="${esc(p.uuid)}" role="button">
-                        <div class="p-icon">${esc(p.icon)}</div>
-                        <div class="body">
-                            <div class="t"><span class="txt">${esc(p.name)}</span>${p.has_ui ? `<span class="badge ui plain">UI</span>` : ""}${warnBadge(p)}${pendBadge(p)}${licBadge(p)}</div>
-                            <div class="s">${esc(p.description || `Версия ${p.version}`)}</div>
-                        </div>
-                        <span data-stop>${sw(`data-toggle="${esc(p.uuid)}"`, p.enabled)}</span>
-                    </div>`).join("")}</div>${note}${shopsHtml()}`);
-        }
+                <div class="p-badges">
+                    ${p.has_ui ? `<span class="badge ui plain">UI</span>` : ""}
+                    ${warnBadge(p)}${pendBadge(p)}${licBadge(p)}
+                </div>
+                <div class="desc">${esc(p.description || "Без описания")}</div>
+                ${cmdRow}
+                <div class="foot">
+                    <span class="p-cap">${cap}</span>
+                    <div class="p-foot-acts">
+                        <button type="button" class="p-mini-btn" data-stop data-pupd="${esc(p.uuid)}" title="Обновить из файла .py">${icon("upload")}<span>.py</span></button>
+                        <span class="p-open">Открыть${icon("chevron")}</span>
+                    </div>
+                </div>
+            </div>`;
+        };
 
+        const drawAll = () => {
+            const enabledN = all.filter((p) => p.enabled).length;
+            const offN = all.length - enabledN;
+            const uiN = all.filter((p) => p.has_ui).length;
+            const attN = all.filter(pluginNeedsAttention).length;
+
+            $("pl-stats").innerHTML = `
+                <div class="pl-st-tile"><div class="ic tint-blue">${icon("puzzle")}</div><div><div class="v tnum">${all.length}</div><div class="l">Всего</div></div></div>
+                <div class="pl-st-tile"><div class="ic tint-green">${icon("check")}</div><div><div class="v tnum" id="cnt-on">${enabledN}</div><div class="l">Работают</div></div></div>
+                <div class="pl-st-tile"><div class="ic tint-brand">${icon("sparkle")}</div><div><div class="v tnum">${uiN}</div><div class="l">С UI</div></div></div>
+                <button type="button" class="pl-st-tile ${attN ? "warn clickable" : ""}" id="pl-st-att">
+                    <div class="ic ${attN ? "tint-amber" : "tint-green"}">${icon(attN ? "alert" : "shield")}</div>
+                    <div><div class="v tnum">${attN || "OK"}</div><div class="l">${attN ? "Внимание" : "Без проблем"}</div></div>
+                </button>`;
+            const attBtn = $("pl-st-att");
+            if (attBtn && attN) attBtn.addEventListener("click", () => { pluginsFilter = pluginsFilter === "warn" ? "all" : "warn"; haptic("light"); drawAll(); });
+
+            const chipDefs = [
+                ["all", "Все", all.length],
+                ["on", "Включённые", enabledN],
+                ...(offN ? [["off", "Выключенные", offN]] : []),
+                ...(uiN ? [["ui", "С UI", uiN]] : []),
+                ...(attN ? [["warn", "Внимание", attN]] : []),
+            ];
+            if (!chipDefs.some(([k]) => k === pluginsFilter)) pluginsFilter = "all";
+            $("pl-chips").innerHTML = `<div class="chips">${chipDefs.map(([k, l, n]) =>
+                `<button type="button" class="chip ${pluginsFilter === k ? "active" : ""}" data-pf="${k}">${l}<span class="n">${n}</span></button>`).join("")}</div>`;
+            $("pl-chips").querySelectorAll("[data-pf]").forEach((b) => b.addEventListener("click", () => {
+                pluginsFilter = b.dataset.pf; haptic("light"); drawAll();
+            }));
+
+            const q = pluginsQuery.trim().toLowerCase();
+            let list = all.filter((p) => {
+                if (pluginsFilter === "on" && !p.enabled) return false;
+                if (pluginsFilter === "off" && p.enabled) return false;
+                if (pluginsFilter === "ui" && !p.has_ui) return false;
+                if (pluginsFilter === "warn" && !pluginNeedsAttention(p)) return false;
+                if (q) {
+                    const cmds = Object.keys(p.commands || {}).map((c) => "/" + c).join(" ");
+                    if (![p.name, p.description, p.credits, p.version, cmds].some((x) => String(x || "").toLowerCase().includes(q))) return false;
+                }
+                return true;
+            });
+            if (pluginsSort === "name") list = [...list].sort((a, b) => a.name.localeCompare(b.name, "ru"));
+            else if (pluginsSort === "ui") list = [...list].sort((a, b) => (b.has_ui - a.has_ui) || (b.enabled - a.enabled) || a.name.localeCompare(b.name, "ru"));
+            else list = [...list].sort((a, b) => (b.enabled - a.enabled) || (pluginNeedsAttention(b) - pluginNeedsAttention(a)) || a.name.localeCompare(b.name, "ru"));
+
+            const wrap = $("pl-grid-wrap");
+            if (!list.length) {
+                wrap.innerHTML = emptyBox("search", "Ничего не нашлось", "Попробуйте другой запрос или сбросьте фильтр", `<div style="margin-top:14px"><button class="btn-sm primary" id="pl-reset">Сбросить фильтры</button></div>`);
+                const rst = $("pl-reset");
+                if (rst) rst.addEventListener("click", () => { pluginsQuery = ""; pluginsFilter = "all"; $("pl-q").value = ""; drawAll(); });
+                return;
+            }
+            wrap.innerHTML = `<div class="p-grid">${list.map(cardHtml).join("")}</div>`;
+            bindTgLinks(wrap);
+            wrap.querySelectorAll("[data-uuid]").forEach((el) => el.addEventListener("click", (e) => {
+                if (e.target.closest("[data-stop]")) return;
+                haptic();
+                push({ type: "plugin", uuid: el.dataset.uuid });
+            }));
+            wrap.querySelectorAll("[data-pupd]").forEach((b) => b.addEventListener("click", (e) => {
+                e.stopPropagation();
+                const pl = all.find((x) => x.uuid === b.dataset.pupd);
+                if (pl) pickPyFile((f) => startInstall(f, pl));
+            }));
+            wrap.querySelectorAll("[data-toggle]").forEach((inp) => inp.addEventListener("change", async () => {
+                const pl = all.find((x) => x.uuid === inp.dataset.toggle);
+                await togglePlugin(inp.dataset.toggle, inp);
+                if (pl) pl.enabled = inp.checked;
+                drawAll();
+            }));
+        };
+
+        drawAll();
         bindInstall();
         bindShops();
-        bindTgLinks($view);
-        $view.querySelectorAll("[data-uuid]").forEach((el) => el.addEventListener("click", (e) => {
-            if (e.target.closest("[data-stop]")) return;
-            haptic();
-            push({ type: "plugin", uuid: el.dataset.uuid });
-        }));
-        $view.querySelectorAll("[data-toggle]").forEach((inp) => inp.addEventListener("change", async () => {
-            await togglePlugin(inp.dataset.toggle, inp);
-            inp.closest("[data-uuid]").classList.toggle("off", !inp.checked);
-            const c = $("cnt-on");
-            if (c) c.textContent = $view.querySelectorAll("[data-toggle]:checked").length;
-        }));
+        $("pl-q").addEventListener("input", (e) => { pluginsQuery = e.target.value; drawAll(); });
+        $("pl-sort").addEventListener("change", (e) => { pluginsSort = e.target.value; drawAll(); });
+        $("pl-reload").addEventListener("click", () => { haptic(); render(true); });
+        if ($("pl-restart-all")) $("pl-restart-all").addEventListener("click", () => restartSheet());
     }
 
     // ---------- Установка плагина из файла ----------
@@ -1321,33 +2065,23 @@
             ? sectionHead("Команды бота") + `<div class="list">${Object.entries(p.commands).map(([c, h]) =>
                 `<div class="item"><div class="ic tint-gray">${icon("terminal")}</div><div class="body"><div class="t">/${esc(c)}</div><div class="s">${esc(h)}</div></div></div>`).join("")}</div>` : "";
         const hero = `
-            <div class="plugin-hero">
-                <div class="p-icon lg">${esc(p.icon)}</div>
-                <div class="name">${esc(p.name)}</div>
-                <div class="meta">Версия ${esc(p.version)} · ${credLink(p.credits)}</div>
-            </div>
-            ${pending}
-            <div class="list" style="margin-top:20px">
-                <div class="item">
-                    <div class="ic ${p.enabled ? "tint-green" : "tint-gray"}" id="pl-ic">${icon("check")}</div>
-                    <div class="body"><div class="t">Плагин включён</div></div>
-                    ${sw('id="pl-enabled"', p.enabled)}
+            <div class="card pl-m-hero">
+                <div class="pl-m-top">
+                    <div class="p-icon ${p.enabled ? "on" : ""}">${esc(p.icon)}</div>
+                    <div class="grow">
+                        <div class="name">${esc(p.name)}</div>
+                        <div class="meta"><span class="p-dot ${p.enabled ? "on" : ""}" id="pl-dot"></span>v${esc(p.version)} · ${credLink(p.credits)}</div>
+                    </div>
+                    <label class="pl-m-sw"><span id="pl-state">${p.enabled ? "Вкл" : "Выкл"}</span>${sw('id="pl-enabled"', p.enabled)}</label>
                 </div>
-                ${licItem}
-                <button class="item clickable" id="pl-update">
-                    <div class="ic tint-blue">${icon("upload")}</div>
-                    <div class="body"><div class="t">Обновить плагин</div><div class="s">Загрузить новую версию файла .py</div></div>
-                    <span class="chev">${icon("chevron")}</span>
-                </button>
-                <button class="item clickable" id="pl-backups" hidden>
-                    <div class="ic tint-gray">${icon("history")}</div>
-                    <div class="body"><div class="t">Прошлые версии</div><div class="s" id="pl-backups-s">Вернуть сохранённую копию</div></div>
-                    <span class="chev">${icon("chevron")}</span>
-                </button>
+                ${lic ? `<div class="pl-m-lic ${lic.ok ? "ok" : "bad"}">${icon(lic.ok ? "shield" : "lock")}<span class="grow">${esc(licTitle)} · ${esc(lic.text)}</span>${buyShort}</div>` : ""}
+                <div class="pl-m-acts">
+                    <button type="button" class="btn-sm" id="pl-update">${icon("upload")}<span>Обновить .py</span></button>
+                    <button type="button" class="btn-sm" id="pl-backups" hidden>${icon("history")}<span>Версии</span></button>
+                    <button type="button" class="btn-sm danger-sm" id="pl-delete">${icon("trash")}<span>Удалить</span></button>
+                </div>
             </div>
-            ${tgOnly}`;
-        // описания здесь нет: оно уже показано в списке плагинов и в окне установки
-        const del = `<button class="btn danger" id="pl-delete" style="margin-top:18px">${icon("trash")}<span>Удалить плагин</span></button>`;
+            ${pending}${tgOnly}`;
         const page = p.page_url ? sectionHead(p.page_title || "Страница плагина") + `<iframe class="plugin-frame" id="pl-frame" src="${esc(p.page_url)}" allow="clipboard-write"></iframe>` : "";
 
         if (desk) {
@@ -1356,8 +2090,8 @@
             paint(`
                 <div class="panel pl-bar">
                     <button class="icon-btn sm" id="pl-back" title="Все плагины" aria-label="Все плагины">${icon("chevron", "flip")}</button>
-                    <div class="p-icon">${esc(p.icon)}</div>
-                    <div class="body"><div class="t">${esc(p.name)}</div><div class="s">Версия ${esc(p.version)} · ${credLink(p.credits)}${lic && lic.ok ? ` · <span class="lic-ok">${icon("shield")}${esc(lic.dev ? "копия разработчика" : lic.text)}</span>` : ""}</div></div>
+                    <div class="p-icon ${p.enabled ? "on" : ""}">${esc(p.icon)}</div>
+                    <div class="body"><div class="t">${esc(p.name)}</div><div class="s"><span class="p-dot ${p.enabled ? "on" : ""}" id="pl-dot"></span>Версия ${esc(p.version)} · ${credLink(p.credits)}${lic && lic.ok ? ` · <span class="lic-ok">${icon("shield")}${esc(lic.dev ? "копия разработчика" : lic.text)}</span>` : ""}</div></div>
                     <label class="pl-sw"><span id="pl-state">${p.enabled ? "Включён" : "Выключен"}</span>${sw('id="pl-enabled"', p.enabled)}</label>
                     <span class="sep"></span>
                     <button class="btn-sm" id="pl-backups" hidden title="Вернуть сохранённую копию">${icon("history")}<span>Прошлые версии</span></button>
@@ -1370,7 +2104,7 @@
             $("pl-back").querySelector("svg").style.transform = "rotate(180deg)";
             $("pl-back").addEventListener("click", back);
         } else {
-            paint(hero + warnBox(p) + (p.page_first ? page + settings : settings + page) + commands + del);
+            paint(hero + warnBox(p) + (p.page_first ? page + settings : settings + page) + commands);
         }
 
         $("pl-update").addEventListener("click", () => pickPyFile((f) => startInstall(f, p)));
@@ -1396,9 +2130,9 @@
         });
         $("pl-enabled").addEventListener("change", async (e) => {
             await togglePlugin(p.uuid, e.target);
-            const ic = $("pl-ic"), st = $("pl-state");
-            if (ic) ic.className = `ic ${e.target.checked ? "tint-green" : "tint-gray"}`;
-            if (st) st.textContent = e.target.checked ? "Включён" : "Выключен";
+            const dot = $("pl-dot"), st = $("pl-state");
+            if (dot) dot.classList.toggle("on", e.target.checked);
+            if (st) st.textContent = desk ? (e.target.checked ? "Включён" : "Выключен") : (e.target.checked ? "Вкл" : "Выкл");
         });
         $view.querySelectorAll("[data-key]").forEach((el) => {
             el.addEventListener("change", async () => {
@@ -1419,7 +2153,13 @@
             const fit = () => { try { frame.style.height = Math.max(120, frame.contentDocument.body.scrollHeight + 4) + "px"; } catch (e) {} };
             frame.addEventListener("load", () => {
                 fit();
-                try { new ResizeObserver(fit).observe(frame.contentDocument.body); } catch (e) {}
+                try {
+                    if (pluginFrameObs) { pluginFrameObs.disconnect(); pluginFrameObs = null; }
+                    if (typeof ResizeObserver !== "undefined" && frame.contentDocument && frame.contentDocument.body) {
+                        pluginFrameObs = new ResizeObserver(fit);
+                        pluginFrameObs.observe(frame.contentDocument.body);
+                    }
+                } catch (e) {}
             });
         }
     }
@@ -1428,6 +2168,7 @@
     // Телефон: список чатов → переписка с шаблонами. Панель: список | переписка | карточка покупателя.
     const chatState = { list: null, unread: 0, sel: null, q: "" };
     let chatTimers = [];
+    let activeConvTimer = null;
     let convSeq = 0;
 
     // Открыть переписку со страницы плагина (Plugin.openChat в plugin-sdk.js)
@@ -1446,7 +2187,11 @@
             push({ type: "chat", id, name: chat.name, avatar: chat.avatar });
         }
     }
-    const stopChatTimers = () => { chatTimers.forEach(clearInterval); chatTimers = []; };
+    const stopChatTimers = () => {
+        chatTimers.forEach(clearInterval);
+        chatTimers = [];
+        if (activeConvTimer) { clearInterval(activeConvTimer); activeConvTimer = null; }
+    };
 
     function chatAva(c) {
         let h = 0;
@@ -1514,7 +2259,17 @@
         } finally { URL.revokeObjectURL(url); }
     }
 
-    const composerHtml = () => `<div class="composer">
+    let chatTemplatesCache = null;
+    function getTplInstant() { try { return localStorage.getItem("cp_tpl_instant") === "1"; } catch (e) { return false; } }
+    function setTplInstant(v) { try { localStorage.setItem("cp_tpl_instant", v ? "1" : "0"); } catch (e) {} }
+    async function fetchTemplates(force = false) {
+        if (chatTemplatesCache && !force) return chatTemplatesCache;
+        try { chatTemplatesCache = (await api("/api/chats/templates")).templates || []; }
+        catch (e) { return chatTemplatesCache || []; }
+        return chatTemplatesCache;
+    }
+
+    const composerHtml = () => `<div class="tpl-quick" hidden></div><div class="composer">
         <button class="icon-btn tpl-btn" title="Шаблоны ответов" aria-label="Шаблоны ответов">${icon("layers")}</button>
         <button class="icon-btn img-btn" title="Отправить картинку" aria-label="Отправить картинку">${icon("image")}</button>
         <input type="file" class="img-input" accept="image/jpeg,image/png,image/gif,image/webp" hidden>
@@ -1538,11 +2293,11 @@
         if (c && c.unread) { c.unread = false; setChatBadge(Math.max(0, chatState.unread - 1)); }
     }
     // ---------- живое обновление ----------
-    // Сервер считает, что изменилось (новый заказ, смена статуса, отзыв, выдача товара). Раз в 4 секунды спрашиваем
-    // только счётчики (к FunPay это не ходит) и, если устарел открытый экран, тихо его перерисовываем.
-    const PULSE_KEYS = { home: ["orders", "lots", "reviews", "stock"], orders: ["orders"], lots: ["lots"], reviews: ["reviews"],
+    // Сервер считает, что изменилось (новый заказ, смена статуса, баланс, отзыв, выдача товара). Раз в 4 секунды
+    // спрашиваем лёгкие счётчики и тихо перерисовываем открытый экран без ручного нажатия «Обновить».
+    const PULSE_KEYS = { home: ["orders", "lots", "reviews", "stock", "balance", "chats"], orders: ["orders"], lots: ["lots"], reviews: ["reviews"],
                          buyers: ["orders"], stats: ["orders"], stock: ["stock"] };
-    const SOFT_EVERY = { home: 60000, orders: 60000, lots: 120000 };   // и на всякий случай — по времени
+    const SOFT_EVERY = { home: 30000, orders: 30000, lots: 120000 };   // ключевые экраны освежаются сами
     let pulseV = null, pulseBusy = false, lastSoft = Date.now(), softPending = false;
     function canSoftRefresh() {
         if (sheetOpen || document.querySelector(".sheet")) return false;
@@ -1559,7 +2314,7 @@
         quiet = { id: renderId + 1, y: window.scrollY, first: true };
         render(false, true);
     }
-    setInterval(async () => {
+    async function pollPulse(forceSoft = false) {
         if (!booted || document.hidden || pulseBusy) return;
         pulseBusy = true;
         let d;
@@ -1574,32 +2329,62 @@
         if (!keys) return;
         const changed = old && keys.some((k) => d.v[k] !== old[k]);
         const due = SOFT_EVERY[scr] && Date.now() - lastSoft > SOFT_EVERY[scr];
-        if (changed || due || softPending) softRefresh();
-    }, 4000);
+        if (changed || due || softPending || (forceSoft && (scr === "home" || scr === "orders"))) softRefresh();
+    }
+    setInterval(() => { if (navigator.onLine !== false) pollPulse(false); }, 4000);
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && booted) {
+            pollPulse(true);
+            const scr = stack.length ? stack[stack.length - 1].type : currentTab;
+            if (scr !== "chats" && scr !== "chat") loadChats().catch(() => {});
+        }
+    });
     // каждый обычный переход — тоже «свежо»
     document.addEventListener("click", (e) => { if (e.target.closest("[data-tab]")) lastSoft = Date.now(); }, true);
 
     // Счётчик непрочитанных обновляется и когда открыт другой раздел
     setInterval(() => {
-        if (!booted || document.hidden) return;
+        if (!booted || document.hidden || navigator.onLine === false) return;
         const scr = stack.length ? stack[stack.length - 1].type : currentTab;
         if (scr !== "chats" && scr !== "chat") loadChats().catch(() => {});
     }, 15000);
 
+    const chatHasOrder = (c) => !!(c && (c.paid_order || c.has_order || /#[A-Z0-9]{8}\b/.test(c.last_text || "")));
     function filteredChats() {
         const q = chatState.q.trim().toLowerCase();
-        const list = chatState.list || [];
-        return q ? list.filter((c) => c.name.toLowerCase().includes(q) || (c.last_text || "").toLowerCase().includes(q)) : list;
+        const f = chatState.filter || "all";
+        const list = (chatState.list || []).filter((c) => {
+            if (f === "unread" && !c.unread) return false;
+            if (f === "order" && !chatHasOrder(c)) return false;
+            if (f === "waiting" && c.waiting == null) return false;
+            if (q && !(c.name.toLowerCase().includes(q) || (c.last_text || "").toLowerCase().includes(q))) return false;
+            return true;
+        });
+        return list;
+    }
+    function chatFilterChipsHtml() {
+        const all = chatState.list || [];
+        const f = chatState.filter || "all";
+        const unreadN = all.filter((c) => c.unread).length;
+        const orderN = all.filter(chatHasOrder).length;
+        const waitN = all.filter((c) => c.waiting != null).length;
+        const items = [
+            ["all", "Все", all.length],
+            ["unread", "Непрочитанные", unreadN],
+            ["order", "С заказом", orderN],
+            ...(waitN ? [["waiting", "Ждут", waitN]] : []),
+        ];
+        return `<div class="chips ch-chips">${items.map(([k, l, n]) => `<button type="button" class="chip ${f === k ? "active" : ""}" data-chf="${k}">${l}<span class="n">${n}</span></button>`).join("")}</div>`;
     }
     const chatItemHtml = (c) => `
         <div class="item clickable chat-item${c.unread ? " unread" : ""}${chatState.sel === c.id && isDesktop() ? " sel" : ""}" data-chat="${c.id}" role="button">
             ${chatAva(c)}
-            <div class="body"><div class="t"><span class="txt">${esc(c.name)}</span>${c.blacklisted ? `<span class="badge refunded plain">ЧС</span>` : ""}${c.waiting != null ? `<span class="badge paid plain wait-b" title="Покупатель ждёт вашего ответа">${icon("clock")}${waitLabel(c.waiting)}</span>` : ""}</div>
+            <div class="body"><div class="t"><span class="txt">${esc(c.name)}</span>${c.paid_order ? `<span class="badge paid plain">Заказ</span>` : c.has_order ? `<span class="badge ui plain">Заказ</span>` : ""}${c.blacklisted ? `<span class="badge refunded plain">ЧС</span>` : ""}${c.waiting != null ? `<span class="badge paid plain wait-b" title="Покупатель ждёт вашего ответа">${icon("clock")}${waitLabel(c.waiting)}</span>` : ""}</div>
                 <div class="s">${c.last_by_bot ? "Бот: " : ""}${esc(c.last_text || "")}</div></div>
             <div class="right"><div class="chat-time">${esc(c.time || "")}</div>${c.unread ? `<span class="dot"></span>` : ""}</div>
         </div>`;
-    const noChatsHtml = () => chatState.q
-        ? `<div class="empty-sm">Ничего не нашлось</div>`
+    const noChatsHtml = () => chatState.q || (chatState.filter && chatState.filter !== "all")
+        ? `<div class="empty-sm">По выбранному фильтру чатов не нашлось</div>`
         : emptyBox("chat", "Чатов пока нет", "Здесь появятся переписки с покупателями");
 
     /** Переписка: загрузка, опрос новых сообщений, отправка, шаблоны. */
@@ -1667,10 +2452,56 @@
             if (e.key === "Enter" && !e.shiftKey && isDesktop()) { e.preventDefault(); send(); }
         });
         sendBtn.addEventListener("click", send);
+        const quickBox = box.querySelector(".tpl-quick");
+        const applyTpl = (raw) => {
+            const text = String(raw || "").replace(/\$username/g, name || "").trim();
+            if (!text) return;
+            if (getTplInstant()) {
+                input.value = text;
+                autosize();
+                send();
+            } else {
+                input.value = input.value.trim() ? `${input.value.trim()} ${text}` : text;
+                autosize();
+                input.focus();
+            }
+        };
+        const renderQuickTemplates = (items) => {
+            if (!quickBox || !alive()) return;
+            const instant = getTplInstant();
+            quickBox.hidden = false;
+            const chips = (items || []).map((t, i) => {
+                const short = t.replace(/\s+/g, " ").trim();
+                const label = short.length > 34 ? short.slice(0, 33) + "…" : short;
+                return `<button type="button" class="tpl-chip" data-qtpl="${i}" title="${esc(t)}">${esc(label)}</button>`;
+            }).join("");
+            quickBox.innerHTML = (items && items.length
+                ? `<button type="button" class="tpl-mode ${instant ? "on" : ""}" id="tpl-instant" title="${instant ? "Нажатие сразу отправляет шаблон" : "Нажатие вставляет текст в поле ввода"}">${icon("sparkle")}<span>${instant ? "В 1 клик" : "Вставка"}</span></button>${chips}`
+                : `<span class="tpl-empty-h">Нет быстрых шаблонов</span>`)
+                + `<button type="button" class="tpl-chip add" data-tpl-manage>+ Шаблон</button>`;
+            const modeBtn = quickBox.querySelector("#tpl-instant");
+            if (modeBtn) modeBtn.addEventListener("click", () => {
+                const next = !getTplInstant();
+                setTplInstant(next);
+                haptic("light");
+                toast(next ? "Шаблоны отправляются в 1 клик" : "Шаблоны вставляются в поле ввода");
+                renderQuickTemplates(chatTemplatesCache || items);
+            });
+            quickBox.querySelectorAll("[data-qtpl]").forEach((b) => b.addEventListener("click", () => {
+                haptic("light");
+                applyTpl((chatTemplatesCache || items)[+b.dataset.qtpl]);
+            }));
+            const mgr = quickBox.querySelector("[data-tpl-manage]");
+            if (mgr) mgr.addEventListener("click", () => openTemplates(name, (text) => {
+                input.value = input.value.trim() ? `${input.value.trim()} ${text}` : text;
+                autosize(); input.focus();
+            }, renderQuickTemplates));
+        };
+        fetchTemplates().then(renderQuickTemplates);
         box.querySelector(".tpl-btn").addEventListener("click", () => openTemplates(name, (text) => {
             input.value = input.value.trim() ? `${input.value.trim()} ${text}` : text;
             autosize(); input.focus();
-        }));
+        }, renderQuickTemplates));
 
         // ----- картинки: кнопка; в Панели ещё Ctrl+V и перетаскивание -----
         const fileInput = box.querySelector(".img-input");
@@ -1719,7 +2550,12 @@
             });
         }
         load();
-        chatTimers.push(setInterval(poll, 3000));
+        if (activeConvTimer) { clearInterval(activeConvTimer); activeConvTimer = null; }
+        const convPollId = setInterval(() => {
+            if (!alive()) { clearInterval(convPollId); if (activeConvTimer === convPollId) activeConvTimer = null; return; }
+            if (navigator.onLine !== false) poll();
+        }, 3000);
+        activeConvTimer = convPollId;
         if (isDesktop()) {
             input.placeholder = "Сообщение… (Enter — отправить)";
             input.title = "Enter — отправить, Shift+Enter — новая строка";
@@ -1727,19 +2563,20 @@
         }
     }
 
-    async function openTemplates(name, onPick) {
-        const desk = isDesktop();
+    async function openTemplates(name, onPick, onChanged) {
         const head = `<div class="head"><div class="ic tint-blue">${icon("layers")}</div><div style="flex:1;min-width:0"><div class="title">Шаблоны ответов</div><div class="sub">Общие с ботом Cardinal · $username — ник покупателя</div></div></div>`;
         const sh = openSheet(`<div class="detail" id="tpl">${head}${sk(58)}${sk(58)}</div>`);
         const box = sh.querySelector("#tpl");
         const draw = (items) => {
+            chatTemplatesCache = items;
+            if (onChanged) onChanged(items);
             box.innerHTML = head + (items.length
                 ? `<div class="list tpl-list">${items.map((t, i) => `
                     <div class="item clickable" data-pick="${i}" role="button"><div class="body"><div class="tpl-text">${esc(t)}</div></div>
-                    ${desk ? `<button class="tpl-del" data-del="${i}" title="Удалить шаблон">${icon("trash")}</button>` : ""}</div>`).join("")}</div>`
-                : `<div class="empty-sm">Шаблонов пока нет.${desk ? " Добавьте первый ниже." : " Добавить их можно в Панели или в боте Cardinal."}</div>`)
-                + (desk ? `<div class="tpl-add"><textarea id="tpl-new" maxlength="2000" placeholder="Новый шаблон, например: Здравствуйте, $username! Сейчас всё проверю."></textarea>
-                    <button class="btn-sm primary" id="tpl-save">${icon("check")}<span>Добавить шаблон</span></button></div>` : "");
+                    <button class="tpl-del" data-del="${i}" title="Удалить шаблон">${icon("trash")}</button></div>`).join("")}</div>`
+                : `<div class="empty-sm">Шаблонов пока нет. Добавьте первый ниже — он появится и над полем ввода.</div>`)
+                + `<div class="tpl-add"><textarea id="tpl-new" maxlength="2000" placeholder="Новый шаблон, например: Здравствуйте, $username! Сейчас всё проверю."></textarea>
+                    <button class="btn-sm primary" id="tpl-save">${icon("check")}<span>Добавить шаблон</span></button></div>`;
             box.querySelectorAll("[data-pick]").forEach((el) => el.addEventListener("click", (e) => {
                 if (e.target.closest("[data-del]")) return;
                 haptic("light");
@@ -1772,8 +2609,16 @@
             + (chatState.waiting ? ` · ждут ответа: ${chatState.waiting}` : "");
         paint(`${pageHead("Чаты", `<span id="ch-sub">${sub()}</span>`)}
             <label class="search">${icon("search")}<input id="ch-q" type="search" placeholder="Ник или текст сообщения" autocomplete="off" value="${esc(chatState.q)}"></label>
+            <div id="ch-filters"></div>
             <div id="ch-list"></div>`);
         const drawList = () => {
+            const fb = $("ch-filters");
+            if (fb) {
+                fb.innerHTML = chatFilterChipsHtml();
+                fb.querySelectorAll("[data-chf]").forEach((b) => b.addEventListener("click", () => {
+                    chatState.filter = b.dataset.chf; haptic("light"); drawList();
+                }));
+            }
             const items = filteredChats();
             $("ch-list").innerHTML = items.length ? `<div class="list">${items.map(chatItemHtml).join("")}</div>` : noChatsHtml();
             const s = $("ch-sub"); if (s) s.textContent = sub();
@@ -1825,7 +2670,8 @@
         paint(`<div class="chat-desk" id="cd">
             <div class="cd-list">
                 <div class="cd-top"><div class="cd-title">Чаты <span id="cd-unread"></span></div>
-                    <label class="search">${icon("search")}<input id="cd-q" type="search" placeholder="Ник или текст · Enter — по всей переписке" autocomplete="off" value="${esc(chatState.q)}"></label></div>
+                    <label class="search">${icon("search")}<input id="cd-q" type="search" placeholder="Ник или текст · Enter — по всей переписке" autocomplete="off" value="${esc(chatState.q)}"></label>
+                    <div id="cd-filters"></div></div>
                 <div class="cd-items" id="cd-items">${sk(58, 6)}${sk(58, 6)}${sk(58, 6)}${sk(58, 6)}</div>
             </div>
             <div class="cd-conv" id="cd-conv">${emptyBox("chat", "Выберите чат", "Слева — все переписки с покупателями")}</div>
@@ -1833,6 +2679,13 @@
         </div>`);
         fitChatDesk();
         const drawList = () => {
+            const fb = $("cd-filters");
+            if (fb) {
+                fb.innerHTML = chatFilterChipsHtml();
+                fb.querySelectorAll("[data-chf]").forEach((b) => b.addEventListener("click", () => {
+                    chatState.filter = b.dataset.chf; chatState.deep = null; drawList();
+                }));
+            }
             if (chatState.deep) return drawDeep();
             const items = filteredChats();
             const box = $("cd-items");
@@ -1935,8 +2788,6 @@
             mountConversation($("cd-conv"), c, convAlive);
             loadBuyerCard(c, convAlive);
         }
-        const again = chatState.sel && chatState.list.find((x) => x.id === chatState.sel);
-        if (again) openDeskChat(again);
     }
 
     async function loadBuyerCard(c, alive) {
@@ -2390,41 +3241,79 @@
         });
     }
 
-    // ---------- Статистика продаж (Панель) ----------
+    // ---------- Статистика продаж (Панель + Мобильный) ----------
     let statsDays = 30, statsData = null;
+    let statsGroup = "day";      // "day" | "week" | "month"
+    let statsMetric = "revenue"; // "revenue" | "orders"
+    let statsLotSort = "rev";    // "rev" | "cnt" | "profit"
+    let statsLotQ = "";
     const STATS_PERIODS = [[7, "7 дней"], [30, "30 дней"], [90, "90 дней"], [365, "Год"]];
     const MONTHS_SHORT = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+    let barsChartUid = 0;
 
-    /** Столбики: items = [{label, value, tip}]. Подсказка — при наведении. */
+    /** Aero-столбики с градиентом, средней линией и интерактивным тултипом (ПК + тап на телефоне). */
     function barsChart(el, items, opts = {}) {
+        const uid = ++barsChartUid;
+        let activeIdx = -1;
         const chart = {
             draw() {
                 const W = Math.max(280, el.clientWidth || 700), H = opts.height || 220;
-                const padL = opts.noAxis ? 8 : 52, padR = 8, padT = 12, padB = 24;
+                const padL = opts.noAxis ? 8 : 54, padR = 10, padT = 14, padB = 26;
                 const vals = items.map((i) => i.value);
-                const max = niceMax(Math.max(0, ...vals) * 1.08 || 1);
+                const max = niceMax(Math.max(0, ...vals) * 1.12 || 1);
+                const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
                 const iw = W - padL - padR, ih = H - padT - padB, n = items.length || 1;
-                const step = iw / n, bw = Math.max(2, Math.min(34, step * 0.68));
+                const step = iw / n, bw = Math.max(4, Math.min(36, step * 0.66));
                 const fmt = opts.fmt || shortMoney;
+                const defs = `<defs>
+                    <linearGradient id="bgA${uid}" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="var(--brand-2)" stop-opacity="0.98"/>
+                        <stop offset="100%" stop-color="var(--brand)" stop-opacity="0.88"/>
+                    </linearGradient>
+                    <linearGradient id="bgH${uid}" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="var(--teal)" stop-opacity="0.95"/>
+                        <stop offset="100%" stop-color="var(--blue)" stop-opacity="0.85"/>
+                    </linearGradient>
+                </defs>`;
                 let g = "";
                 if (!opts.noAxis) for (let k = 0; k <= 4; k++) {
                     const y = padT + ih * (1 - k / 4);
                     g += `<line class="grid-l" x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}"/>
                         <text class="axis-t" x="${padL - 8}" y="${y + 4}" text-anchor="end">${k ? fmt(max * k / 4) : "0"}</text>`;
                 }
+                const avgY = avg > 0 && opts.showAvg ? padT + ih - (ih * avg / max) : null;
+                const avgLine = avgY !== null ? `<line class="avg-l" x1="${padL}" x2="${W - padR}" y1="${avgY}" y2="${avgY}"/>` : "";
                 const every = Math.max(1, Math.ceil(n / (opts.maxLabels || 12)));
                 const bars = items.map((it, i) => {
-                    const h = it.value > 0 ? Math.max(2, ih * it.value / max) : 0;
+                    const h = it.value > 0 ? Math.max(3, ih * it.value / max) : 0;
                     const x = padL + i * step + (step - bw) / 2, y = padT + ih - h;
-                    return `<g class="bar-g"><rect class="bar-hit" x="${padL + i * step}" y="${padT}" width="${step}" height="${ih}"><title>${esc(it.tip)}</title></rect>
-                        <rect class="bar-r ${it.hl ? "hl" : ""}" x="${x}" y="${y}" width="${bw}" height="${h}" rx="${Math.min(4, bw / 2)}"><title>${esc(it.tip)}</title></rect></g>`;
+                    const r = Math.min(7, bw / 2);
+                    const fill = it.hl ? `url(#bgH${uid})` : `url(#bgA${uid})`;
+                    return `<g class="bar-g ${i === activeIdx ? "act" : ""}" data-bi="${i}">
+                        <rect class="bar-hit" x="${padL + i * step}" y="${padT}" width="${step}" height="${ih}"><title>${esc(it.tip)}</title></rect>
+                        <rect class="bar-r aero-bar ${it.hl ? "hl" : ""}" x="${x}" y="${y}" width="${bw}" height="${h}" rx="${r}" fill="${fill}"><title>${esc(it.tip)}</title></rect>
+                    </g>`;
                 }).join("");
-                const labels = items.map((it, i) => i % every === 0 || i === n - 1 && n <= 31
+                const labels = items.map((it, i) => i % every === 0 || (i === n - 1 && n <= 31)
                     ? `<text class="axis-t" x="${padL + i * step + step / 2}" y="${H - 6}" text-anchor="middle">${esc(it.label)}</text>` : "").join("");
-                el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${g}<line class="grid-l" x1="${padL}" x2="${W - padR}" y1="${padT + ih}" y2="${padT + ih}"/>${bars}${labels}</svg>`;
+                const tipText = activeIdx >= 0 && items[activeIdx] ? items[activeIdx].tip : (opts.hint || "");
+                el.innerHTML = `${opts.tipBox ? `<div class="st-tip" data-tip>${esc(tipText || "Наведите или нажмите на столбик")}</div>` : ""}
+                    <svg viewBox="0 0 ${W} ${H}" height="${H}">${defs}${g}${avgLine}<line class="grid-l" x1="${padL}" x2="${W - padR}" y1="${padT + ih}" y2="${padT + ih}"/>${bars}${labels}</svg>`;
+                if (opts.tipBox) {
+                    const tipEl = el.querySelector("[data-tip]");
+                    const pick = (idx) => {
+                        activeIdx = idx;
+                        el.querySelectorAll(".bar-g").forEach((node) => node.classList.toggle("act", +node.dataset.bi === idx));
+                        if (tipEl && items[idx]) tipEl.textContent = items[idx].tip;
+                    };
+                    el.querySelectorAll(".bar-g").forEach((node) => {
+                        node.addEventListener("mouseenter", () => pick(+node.dataset.bi));
+                        node.addEventListener("click", () => { haptic("light"); pick(+node.dataset.bi); });
+                    });
+                }
             },
         };
-        charts.push(chart);
+        registerChart(el, chart);
         chart.draw();
         return chart;
     }
@@ -2440,13 +3329,102 @@
         const st = { paid: "Оплачен", closed: "Закрыт", refunded: "Возврат", partially_refunded: "Частичный возврат" };
         for (const o of d.orders) rows.push([o.date ? o.date.replace("T", " ").slice(0, 16) : "", o.id, o.description, o.buyer,
             o.amount || 1, String(o.price).replace(".", ","), o.currency, st[o.status] || o.status, o.subcategory || ""]);
-        const csv = "﻿" + rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
+        const csv = "\uFEFF" + rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
         const a = document.createElement("a");
         a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
         a.download = `funpay-orders-${new Date().toISOString().slice(0, 10)}-${d.summary.days}d.csv`;
         document.body.append(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(a.href), 2000);
         toast(`Скачан файл: ${num(d.orders.length, 0)} заказов — открывается в Excel`);
+    }
+
+    function buildStatsSeries(s, main, group, metric) {
+        const byDay = s.by_day || [];
+        if (group === "month") {
+            const m = new Map();
+            for (const x of byDay) {
+                const k = x.date.slice(0, 7);
+                const e = m.get(k) || { count: 0, rev: 0 };
+                e.count += x.count || 0;
+                e.rev += (x.sum && x.sum[main]) || 0;
+                m.set(k, e);
+            }
+            return [...m.entries()].map(([k, e]) => {
+                const ml = MONTHS_SHORT[+k.slice(5, 7) - 1] || k;
+                return {
+                    label: ml,
+                    value: metric === "orders" ? e.count : e.rev,
+                    tip: `${ml} ${k.slice(0, 4)}: ${money(e.rev, main)} · ${e.count} ${plural(e.count, "заказ", "заказа", "заказов")}`,
+                };
+            });
+        }
+        if (group === "week") {
+            const weeks = [];
+            for (let i = 0; i < byDay.length; i += 7) {
+                const chunk = byDay.slice(i, i + 7);
+                if (!chunk.length) continue;
+                const d0 = dayDate(chunk[0].date), d1 = dayDate(chunk[chunk.length - 1].date);
+                let count = 0, rev = 0;
+                for (const x of chunk) { count += x.count || 0; rev += (x.sum && x.sum[main]) || 0; }
+                const l0 = d0.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }).replace(".", "");
+                const l1 = d1.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }).replace(".", "");
+                weeks.push({
+                    label: l0,
+                    value: metric === "orders" ? count : rev,
+                    hl: i + 7 >= byDay.length,
+                    tip: `${l0} – ${l1}: ${money(rev, main)} · ${count} ${plural(count, "заказ", "заказа", "заказов")}`,
+                });
+            }
+            return weeks;
+        }
+        return byDay.map((x) => {
+            const dt = dayDate(x.date);
+            const rev = (x.sum && x.sum[main]) || 0;
+            const cnt = x.count || 0;
+            return {
+                label: dt.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }).replace(".", ""),
+                value: metric === "orders" ? cnt : rev,
+                hl: dt.getDay() === 0 || dt.getDay() === 6,
+                tip: `${dt.toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "long" })}: ${money(rev, main)} · ${cnt} ${plural(cnt, "заказ", "заказа", "заказов")}`,
+            };
+        });
+    }
+
+    function computePeriodCompare(d, s, main) {
+        const curRev = (s.revenue && s.revenue[main]) || 0;
+        if (d.prev && (d.prev.orders || (d.prev.revenue && d.prev.revenue[main]))) {
+            const pRev = (d.prev.revenue && d.prev.revenue[main]) || 0;
+            return {
+                label: `Текущие ${s.days} дн. vs предыдущие ${s.days} дн.`,
+                cur: { rev: curRev, orders: s.orders || 0, avg: s.avg || 0, refunds: s.refunds || 0 },
+                prev: { rev: pRev, orders: d.prev.orders || 0, avg: d.prev.avg || 0, refunds: d.prev.refunds || 0 },
+            };
+        }
+        const days = s.by_day || [];
+        if (days.length < 4) return null;
+        const mid = Math.floor(days.length / 2);
+        const first = days.slice(0, mid);
+        const second = days.slice(mid);
+        const sumHalf = (arr) => {
+            let rev = 0, orders = 0;
+            for (const x of arr) { rev += (x.sum && x.sum[main]) || 0; orders += x.count || 0; }
+            return { rev, orders, avg: orders ? rev / orders : 0 };
+        };
+        const p1 = sumHalf(first), p2 = sumHalf(second);
+        return {
+            label: `Вторая половина (${second.length} дн.) vs первая (${first.length} дн.)`,
+            cur: { ...p2, refunds: null },
+            prev: { ...p1, refunds: null },
+        };
+    }
+
+    function cmpDeltaBadge(cur, prev, invert = false) {
+        if (prev === 0 && cur === 0) return `<span class="delta flat">0%</span>`;
+        if (prev === 0) return `<span class="delta ${invert ? "down" : "up"}">+100%</span>`;
+        const pct = Math.round(((cur - prev) / prev) * 100);
+        if (pct === 0) return `<span class="delta flat">0%</span>`;
+        const good = invert ? pct < 0 : pct > 0;
+        return `<span class="delta ${good ? "up" : "down"}">${pct > 0 ? "+" : ""}${pct}%</span>`;
     }
 
     async function renderStats(screen, alive, refresh) {
@@ -2458,7 +3436,9 @@
             $view.querySelectorAll("[data-days]").forEach((b) => b.addEventListener("click", () => {
                 const v = +b.dataset.days;
                 if (v === statsDays) return;
-                haptic("light"); statsDays = v; statsData = null; render();
+                haptic("light"); statsDays = v; statsData = null;
+                statsGroup = v === 365 ? "month" : "day";
+                render();
             }));
             $("st-reload").addEventListener("click", () => { statsData = null; render(true); });
             const c = $("st-csv"); if (c) c.addEventListener("click", () => statsData && statsCsv(statsData));
@@ -2481,37 +3461,42 @@
         }
         statsData = d;
         const s = d.summary, main = s.currency || "₽";
+        if (s.days === 365 && statsGroup === "day") statsGroup = "month";
+        if (s.days !== 365 && statsGroup === "month") statsGroup = "day";
+
         const period = STATS_PERIODS.find(([v]) => v === s.days)[1].toLowerCase();
         const sub = `За ${s.days === 365 ? "год" : period} · ${num(d.orders.length, 0)} ${plural(d.orders.length, "заказ", "заказа", "заказов")} · обновлено ${new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`;
         const kpi = (ic, tint, label, v, foot) => `<div class="kpi"><div class="h"><div class="ic ${tint}">${icon(ic)}</div>${label}</div><div class="v">${v}</div><div class="f">${foot}</div></div>`;
 
-        // по дням; за год — по месяцам
-        let series;
-        if (s.days === 365) {
-            const m = new Map();
-            for (const x of s.by_day) {
-                const k = x.date.slice(0, 7);
-                const e = m.get(k) || { count: 0, v: 0 };
-                e.count += x.count; e.v += (x.sum[main] || 0);
-                m.set(k, e);
-            }
-            series = [...m.entries()].map(([k, e]) => ({ label: MONTHS_SHORT[+k.slice(5, 7) - 1], value: e.v,
-                tip: `${MONTHS_SHORT[+k.slice(5, 7) - 1]} ${k.slice(0, 4)}: ${money(e.v, main)} · ${e.count} ${plural(e.count, "заказ", "заказа", "заказов")}` }));
-        } else {
-            series = s.by_day.map((x) => {
-                const dt = dayDate(x.date);
-                const v = x.sum[main] || 0;
-                return { label: dt.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }).replace(".", ""), value: v, hl: dt.getDay() === 0 || dt.getDay() === 6,
-                    tip: `${dt.toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "long" })}: ${money(v, main)} · ${x.count} ${plural(x.count, "заказ", "заказа", "заказов")}` };
-            });
-        }
-        const best = series.reduce((a, b) => (b.value > (a ? a.value : -1) ? b : a), null);
+        const cmp = computePeriodCompare(d, s, main);
+        const cmpCard = cmp ? (() => {
+            const rows = [
+                ["Выручка", cmp.cur.rev, cmp.prev.rev, (v) => money(v, main), false],
+                ["Заказов", cmp.cur.orders, cmp.prev.orders, (v) => num(v, 0), false],
+                ["Средний чек", cmp.cur.avg, cmp.prev.avg, (v) => money(v, main), false],
+                ...(cmp.cur.refunds !== null ? [["Возвраты", cmp.cur.refunds, cmp.prev.refunds, (v) => num(v, 0), true]] : []),
+            ];
+            return `<div class="panel st-cmp" style="margin-bottom:14px">
+                <div class="panel-h"><div class="ic tint-teal">${icon("trend")}</div>
+                    <div class="grow"><div class="t">Сравнение периодов</div><div class="s">${esc(cmp.label)}</div></div></div>
+                <div class="st-cmp-grid">${rows.map(([lbl, cv, pv, f, inv]) => {
+                    const mx = Math.max(1, cv, pv);
+                    return `<div class="st-cmp-item">
+                        <div class="st-cmp-top"><span>${lbl}</span>${cmpDeltaBadge(cv, pv, inv)}</div>
+                        <div class="st-cmp-vals"><b class="tnum">${f(cv)}</b><span class="muted tnum">было ${f(pv)}</span></div>
+                        <div class="st-cmp-bars">
+                            <div class="st-cmp-bar cur"><i style="width:${Math.max(4, Math.round(cv / mx * 100))}%"></i></div>
+                            <div class="st-cmp-bar prev"><i style="width:${Math.max(4, Math.round(pv / mx * 100))}%"></i></div>
+                        </div>
+                    </div>`;
+                }).join("")}</div></div>`;
+        })() : "";
+
+        const series0 = buildStatsSeries(s, main, statsGroup, statsMetric);
+        const best = series0.reduce((a, b) => (b.value > (a ? a.value : -1) ? b : a), null);
         const hours = s.by_hour.map((c, h) => ({ label: h % 3 === 0 ? String(h) : "", value: c, tip: `${h}:00–${h}:59 — ${c} ${plural(c, "заказ", "заказа", "заказов")}` }));
         const peak = s.by_hour.indexOf(Math.max(...s.by_hour));
 
-        const lotsRows = s.top_lots.map((l) => `<tr><td><div class="desc" title="${esc(l.title)}">${esc(l.title)}</div></td>
-            <td class="num">${num(l.count, 0)}</td><td class="num ${l.refunds ? "red-t" : "muted"}">${l.refunds || "—"}</td><td class="num">${statsMoney(l.sum, main)}</td>
-            <td class="num muted">${l.unit_cost != null ? money(l.unit_cost, main) : "—"}</td><td class="num">${l.profit != null ? money(l.profit, main) : `<span class="muted">—</span>`}</td></tr>`).join("");
         const pr = d.profit;
         const profitBlock = pr ? `<div class="panel profit-strip"><div class="ic tint-green">${icon("coins")}</div>
                 <div><div class="pv tnum">${money(pr.profit, main)}</div><div class="pk">чистая прибыль${pr.margin != null ? ` · маржа ${num(pr.margin, 1)}%` : ""}</div></div>
@@ -2523,19 +3508,35 @@
             <td class="num">${num(b.count, 0)}</td><td class="num">${statsMoney(b.sum, main)}</td>
             <td class="num muted">${b.last ? new Date(b.last).toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) : ""}</td></tr>`).join("");
 
+        const groupOpts = s.days === 365 ? [["month", "Месяцы"], ["week", "Недели"]] : [["day", "Дни"], ["week", "Недели"]];
+
         paint(`${pageHead("Статистика продаж", esc(sub), right())}
             ${d.partial ? `<div class="warn-box">${icon("alert")}<p>FunPay отдал не всю историю — показаны заказы с ${new Date(d.covered_from).toLocaleDateString("ru-RU")}. Это ограничение, чтобы не нагружать аккаунт запросами.</p></div>` : ""}
             <div class="kpis k5">
-                ${kpi("coins", "tint-brand", "Выручка", statsMoney(s.revenue, main), `без возвратов · ${num(s.items, 0)} ${plural(s.items, "товар", "товара", "товаров")}`)}
-                ${kpi("box", "tint-blue", "Заказов", num(s.orders, 0), s.paid ? `${s.paid} ждут подтверждения` : "все подтверждены")}
-                ${kpi("tag", "tint-violet", "Средний чек", money(s.avg, main), best && best.value ? `лучший день: ${esc(best.label)}` : "")}
+                ${kpi("coins", "tint-brand", "Выручка", statsMoney(s.revenue, main), `${cmp ? cmpDeltaBadge(cmp.cur.rev, cmp.prev.rev) + " · " : ""}${num(s.items, 0)} ${plural(s.items, "товар", "товара", "товаров")}`)}
+                ${kpi("box", "tint-blue", "Заказов", num(s.orders, 0), `${cmp ? cmpDeltaBadge(cmp.cur.orders, cmp.prev.orders) + " · " : ""}${s.paid ? `ждут ${s.paid}` : "все подтверждены"}`)}
+                ${kpi("tag", "tint-violet", "Средний чек", money(s.avg, main), best && best.value ? `пик: ${esc(best.label)}` : "")}
                 ${kpi("restore", s.refunds ? "tint-red" : "tint-green", "Возвраты", num(s.refunds, 0), `${s.refund_rate}% заказов`)}
-                ${kpi("users", "tint-amber", "Покупателей", num(s.buyers, 0), `вернулись снова: ${s.repeat_buyers} (${s.repeat_rate}%)`)}
+                ${kpi("users", "tint-amber", "Покупателей", num(s.buyers, 0), `вернулись: ${s.repeat_buyers} (${s.repeat_rate}%)`)}
             </div>
             ${profitBlock}
-            <div class="panel" style="margin-bottom:14px"><div class="panel-h"><div class="ic tint-brand">${icon("chart")}</div>
-                <div><div class="t">${s.days === 365 ? "Выручка по месяцам" : "Выручка по дням"}</div><div class="s">${main}${s.days !== 365 ? " · выходные выделены" : ""} · наведите на столбик, чтобы увидеть сумму</div></div></div>
-                <div class="chart st-chart" id="st-days"></div></div>
+            ${cmpCard}
+            <div class="panel" style="margin-bottom:14px">
+                <div class="panel-h st-chart-h">
+                    <div class="ic tint-brand">${icon("chart")}</div>
+                    <div class="grow"><div class="t" id="st-chart-t">Динамика</div><div class="s" id="st-chart-s"></div></div>
+                    <div class="st-chart-ctrls">
+                        <div class="segmented st-seg" id="st-seg-m">
+                            <button type="button" data-sm="revenue" class="${statsMetric === "revenue" ? "active" : ""}">Выручка</button>
+                            <button type="button" data-sm="orders" class="${statsMetric === "orders" ? "active" : ""}">Заказы</button>
+                        </div>
+                        <div class="segmented st-seg" id="st-seg-g">
+                            ${groupOpts.map(([k, l]) => `<button type="button" data-sg="${k}" class="${statsGroup === k ? "active" : ""}">${l}</button>`).join("")}
+                        </div>
+                    </div>
+                </div>
+                <div class="chart st-chart" id="st-days"></div>
+            </div>
             <div class="st-grid">
                 <div class="panel"><div class="panel-h"><div class="ic tint-violet">${icon("clock")}</div>
                     <div><div class="t">Когда покупают</div><div class="s">${s.orders ? `чаще всего с ${peak}:00 до ${peak + 1}:00` : "заказов пока нет"}</div></div></div>
@@ -2544,12 +3545,82 @@
                     <div class="s">Топ по выручке · нажмите, чтобы открыть профиль</div></div></div>
                     ${buyersRows ? `<div class="table-wrap"><table class="table st-table"><thead><tr><th>Покупатель</th><th class="num">Заказов</th><th class="num">Сумма</th><th class="num">Последний</th></tr></thead><tbody>${buyersRows}</tbody></table></div>` : `<div class="empty-sm">Пока нет покупателей за этот период</div>`}</div>
             </div>
-            <div class="panel" style="margin-top:14px"><div class="panel-h"><div class="ic tint-blue">${icon("tag")}</div><div><div class="t">Что продаётся лучше всего</div><div class="s">Топ-15 товаров по выручке за период</div></div></div>
-                ${lotsRows ? `<div class="table-wrap"><table class="table st-table"><thead><tr><th>Товар</th><th class="num">Продаж</th><th class="num">Возвратов</th><th class="num">Выручка</th><th class="num" title="Себестоимость 1 шт.">Себест.</th><th class="num">Прибыль</th></tr></thead><tbody>${lotsRows}</tbody></table></div>` : `<div class="empty-sm">Нет продаж за этот период</div>`}</div>`);
+            <div class="panel" style="margin-top:14px">
+                <div class="panel-h st-lots-h">
+                    <div class="ic tint-blue">${icon("tag")}</div>
+                    <div class="grow"><div class="t">Топ лотов</div><div class="s">Доля в выручке, продажи и прибыль за период</div></div>
+                    <div class="st-lots-tools">
+                        <input id="st-lot-q" class="st-mini-in" type="search" placeholder="Фильтр по названию…" value="${esc(statsLotQ)}">
+                        <select id="st-lot-sort" class="st-mini-sel">
+                            <option value="rev" ${statsLotSort === "rev" ? "selected" : ""}>По выручке</option>
+                            <option value="cnt" ${statsLotSort === "cnt" ? "selected" : ""}>По продажам</option>
+                            <option value="profit" ${statsLotSort === "profit" ? "selected" : ""}>По прибыли</option>
+                        </select>
+                    </div>
+                </div>
+                <div id="st-lots-body"></div>
+            </div>`);
         bindHead();
-        barsChart($("st-days"), series, { height: 240, maxLabels: s.days === 7 ? 7 : 12 });
+
+        const drawMainChart = () => {
+            const ser = buildStatsSeries(s, main, statsGroup, statsMetric);
+            const tMap = {
+                revenue: { day: "Выручка по дням", week: "Выручка по неделям", month: "Выручка по месяцам" },
+                orders: { day: "Заказы по дням", week: "Заказы по неделям", month: "Заказы по месяцам" },
+            };
+            $("st-chart-t").textContent = tMap[statsMetric][statsGroup] || "Динамика";
+            $("st-chart-s").textContent = (statsMetric === "revenue" ? main : "шт.")
+                + (statsGroup === "day" ? " · выходные выделены · пунктир — среднее" : " · пунктир — среднее");
+            barsChart($("st-days"), ser, {
+                height: 245,
+                maxLabels: statsGroup === "week" ? 10 : (s.days === 7 ? 7 : 12),
+                fmt: statsMetric === "orders" ? (v) => num(v, 0) : shortMoney,
+                showAvg: true,
+                tipBox: true,
+                hint: ser.length ? `Пик: ${ser.reduce((a, b) => (b.value > a.value ? b : a), ser[0]).tip}` : "",
+            });
+        };
+        drawMainChart();
+
+        $view.querySelectorAll("[data-sm]").forEach((b) => b.addEventListener("click", () => {
+            if (statsMetric === b.dataset.sm) return;
+            statsMetric = b.dataset.sm; haptic("light");
+            $view.querySelectorAll("[data-sm]").forEach((x) => x.classList.toggle("active", x === b));
+            drawMainChart();
+        }));
+        $view.querySelectorAll("[data-sg]").forEach((b) => b.addEventListener("click", () => {
+            if (statsGroup === b.dataset.sg) return;
+            statsGroup = b.dataset.sg; haptic("light");
+            $view.querySelectorAll("[data-sg]").forEach((x) => x.classList.toggle("active", x === b));
+            drawMainChart();
+        }));
+
+        const totalRevMain = Math.max(1, (s.revenue && s.revenue[main]) || 0);
+        const drawTopLots = () => {
+            const q = statsLotQ.trim().toLowerCase();
+            let list = (s.top_lots || []).filter((l) => !q || String(l.title || "").toLowerCase().includes(q));
+            if (statsLotSort === "cnt") list = [...list].sort((a, b) => (b.count || 0) - (a.count || 0));
+            else if (statsLotSort === "profit") list = [...list].sort((a, b) => (b.profit ?? -1e12) - (a.profit ?? -1e12));
+            else list = [...list].sort((a, b) => ((b.sum && b.sum[main]) || 0) - ((a.sum && a.sum[main]) || 0));
+            const box = $("st-lots-body");
+            if (!box) return;
+            if (!list.length) { box.innerHTML = `<div class="empty-sm">${q ? "По запросу лоты не найдены" : "Нет продаж за этот период"}</div>`; return; }
+            box.innerHTML = `<div class="table-wrap"><table class="table st-table"><thead><tr><th>Товар и доля выручки</th><th class="num">Продаж</th><th class="num">Возвратов</th><th class="num">Выручка</th><th class="num" title="Себестоимость 1 шт.">Себест.</th><th class="num">Прибыль</th></tr></thead><tbody>
+                ${list.map((l) => {
+                    const lv = (l.sum && l.sum[main]) || 0;
+                    const pct = Math.min(100, Math.round((lv / totalRevMain) * 100));
+                    return `<tr><td><div class="desc" title="${esc(l.title)}">${esc(l.title)}</div>
+                        <div class="st-lot-share"><div class="st-lot-bar"><i style="width:${Math.max(2, pct)}%"></i></div><span>${pct}%</span></div></td>
+                        <td class="num">${num(l.count, 0)}</td><td class="num ${l.refunds ? "red-t" : "muted"}">${l.refunds || "—"}</td><td class="num">${statsMoney(l.sum, main)}</td>
+                        <td class="num muted">${l.unit_cost != null ? money(l.unit_cost, main) : "—"}</td><td class="num">${l.profit != null ? money(l.profit, main) : `<span class="muted">—</span>`}</td></tr>`;
+                }).join("")}</tbody></table></div>`;
+        };
+        drawTopLots();
+        $("st-lot-q").addEventListener("input", (e) => { statsLotQ = e.target.value; drawTopLots(); });
+        $("st-lot-sort").addEventListener("change", (e) => { statsLotSort = e.target.value; drawTopLots(); });
+
         $("st-costs").addEventListener("click", () => costsSheet(d, () => { statsData = null; render(); }));
-        barsChart($("st-hours"), hours, { height: 180, fmt: (v) => num(v, 0), maxLabels: 24 });
+        barsChart($("st-hours"), hours, { height: 185, fmt: (v) => num(v, 0), maxLabels: 24, tipBox: true });
         $view.querySelectorAll("tr[data-buyer]").forEach((tr) => tr.addEventListener("click", () => {
             if (tr.dataset.buyer) openLink(`https://funpay.com/users/${tr.dataset.buyer}/`);
         }));
@@ -2572,7 +3643,146 @@
         autoTicket: (i) => `Через ${fieldVal(i, "autoTicketHours")} ч после оплаты · до ${fieldVal(i, "autoTicketMax")} заказов в обращении`,
         watchdog: (i) => `Сообщить, если нет связи дольше ${fieldVal(i, "watchdogMinutes")} мин`,
         quietHours: (i) => `С ${fieldVal(i, "quietFrom")} до ${fieldVal(i, "quietTo")} · ${fieldVal(i, "quietMode") === "hold" ? "копить до утра" : "без звука"}`,
+        dailyReport: (i) => `Каждый день в ${fieldVal(i, "dailyReportTime") || "21:00"}`,
+        confirmReminder: (i) => {
+            const h = fieldVal(i, "confirmReminderHours");
+            const t = String(fieldVal(i, "confirmReminderText") || "").replace(/\s+/g, " ").trim();
+            return `Через ${h} ч · ${t ? `«${t.length > 52 ? t.slice(0, 52) + "…" : t}»` : "текст не задан"}`;
+        },
     };
+
+    function personalizationGroup() {
+        const design = getDesign();
+        const themePref = getThemePref();
+        const bg = getBg();
+        const font = getFont();
+        const dark = root.dataset.theme === "dark";
+        const accent = getAccent();
+        const bgRow = design !== "classic" ? `
+                <div class="field" id="pers-bg-field">
+                    <label>Фон</label>
+                    <div class="bg-picker-grid" id="pers-bg-grid">
+                        ${CP_BGS.map((b, idx) => `
+                            <button type="button" class="bg-choice ${b.id === bg ? "active" : ""}" data-bg-choice="${b.id}">
+                                <div class="bg-choice-thumb">${bgSvgFor(b.id, dark, "setbg" + idx, accent)}</div>
+                                <div style="min-width:0">
+                                    <div class="bg-choice-t">${esc(b.name)}</div>
+                                    <div class="bg-choice-s">${esc(b.note)}</div>
+                                </div>
+                            </button>`).join("")}
+                    </div>
+                </div>` : "";
+        return `<div class="grp">
+            ${sectionHead("Персонализация")}
+            <div class="list">
+                <div class="field">
+                    <label>Дизайн</label>
+                    <div class="segmented" id="seg-design">
+                        <button type="button" data-design-pick="aero" class="${design === "aero" ? "active" : ""}">Aero Синий</button>
+                        <button type="button" data-design-pick="aero-red" class="${design === "aero-red" ? "active" : ""}">Aero Кардинал</button>
+                        <button type="button" data-design-pick="classic" class="${design === "classic" ? "active" : ""}">Классика</button>
+                    </div>
+                </div>
+                <div class="field">
+                    <label>Тема</label>
+                    <div class="segmented" id="seg-theme">
+                        <button type="button" data-theme-pick="auto" class="${themePref === "auto" ? "active" : ""}">Авто</button>
+                        <button type="button" data-theme-pick="light" class="${themePref === "light" ? "active" : ""}">Светлая</button>
+                        <button type="button" data-theme-pick="dark" class="${themePref === "dark" ? "active" : ""}">Тёмная</button>
+                    </div>
+                </div>
+                ${bgRow}
+                <button class="item clickable" id="open-fonts">
+                    <div class="ic tint-blue">${icon("sparkle")}</div>
+                    <div class="body"><div class="t">Шрифт</div><div class="s" id="pers-font-sub">${esc(font)} · 12 округлых и классический</div></div>
+                    <div class="chev">${icon("chevron")}</div>
+                </button>
+            </div></div>`;
+    }
+
+    function openFontGallery() {
+        haptic();
+        preloadAllFonts();
+        const cur = getFont();
+        const groups = [...new Set(CP_FONTS.map((f) => f.group))];
+        const body = groups.map((g) => {
+            const items = CP_FONTS.filter((f) => f.group === g);
+            return `<div class="font-gallery-group">${esc(g)}</div>
+                <div class="font-gallery-grid">
+                    ${items.map((f) => `
+                        <button type="button" class="font-opt ${f.id === cur ? "active" : ""}" data-font-pick="${esc(f.id)}">
+                            <div class="f-top">
+                                <span class="f-name" style="font-family:'${esc(f.id)}',sans-serif">${esc(f.id)}</span>
+                                <span class="f-tag">${esc(f.tag)}</span>
+                            </div>
+                            <div class="f-sample" style="font-family:'${esc(f.id)}',sans-serif">Добрый вечер · 48 620 ₽</div>
+                            <div class="f-note">${esc(f.note)}</div>
+                        </button>`).join("")}
+                </div>`;
+        }).join("");
+
+        const sh = openSheet(`
+            <div class="detail">
+                <div class="head">
+                    <div class="ic tint-blue" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon("sparkle")}</div>
+                    <div style="flex:1;min-width:0"><div class="title">Шрифт интерфейса</div><div class="sub">Нажмите на любой — применится сразу</div></div>
+                </div>
+                ${body}
+            </div>`);
+
+        sh.querySelectorAll("[data-font-pick]").forEach((btn) => btn.addEventListener("click", () => {
+            const picked = btn.dataset.fontPick;
+            haptic("light");
+            setFont(picked);
+            sh.querySelectorAll("[data-font-pick]").forEach((b) => b.classList.toggle("active", b.dataset.fontPick === picked));
+            const sub = $("pers-font-sub");
+            if (sub) sub.textContent = `${picked} · 12 округлых и классический`;
+            toast(`Шрифт: ${picked}`);
+        }));
+    }
+
+    function bindPersonalization() {
+        $view.querySelectorAll("[data-design-pick]").forEach((b) => b.addEventListener("click", () => {
+            const val = b.dataset.designPick;
+            if (val === getDesign()) return;
+            haptic();
+            setDesign(val);
+            const names = { aero: "Aero Синий", "aero-red": "Aero Кардинал", classic: "Классика" };
+            toast(`Дизайн: ${names[val] || val}`);
+        }));
+        $view.querySelectorAll("[data-theme-pick]").forEach((b) => b.addEventListener("click", () => {
+            const val = b.dataset.themePick;
+            haptic("light");
+            setThemePref(val);
+            $view.querySelectorAll("[data-theme-pick]").forEach((x) => x.classList.toggle("active", x.dataset.themePick === val));
+            positionSegThumb($("seg-theme"));
+            const bgGrid = $("pers-bg-grid");
+            if (bgGrid) {
+                const dark = root.dataset.theme === "dark";
+                const curBg = getBg();
+                const accent = getAccent();
+                bgGrid.innerHTML = CP_BGS.map((item, idx) => `
+                    <button type="button" class="bg-choice ${item.id === curBg ? "active" : ""}" data-bg-choice="${item.id}">
+                        <div class="bg-choice-thumb">${bgSvgFor(item.id, dark, "setbg" + idx, accent)}</div>
+                        <div style="min-width:0"><div class="bg-choice-t">${esc(item.name)}</div><div class="bg-choice-s">${esc(item.note)}</div></div>
+                    </button>`).join("");
+                bindBgChoices();
+            }
+        }));
+        function bindBgChoices() {
+            $view.querySelectorAll("[data-bg-choice]").forEach((b) => b.addEventListener("click", () => {
+                const val = b.dataset.bgChoice;
+                haptic("light");
+                setBg(val);
+                $view.querySelectorAll("[data-bg-choice]").forEach((x) => x.classList.toggle("active", x.dataset.bgChoice === val));
+                const found = CP_BGS.find((x) => x.id === val);
+                if (found) toast(`Фон: ${found.name}`);
+            }));
+        }
+        bindBgChoices();
+        const of = $("open-fonts");
+        if (of) of.addEventListener("click", openFontGallery);
+    }
 
     function viewGroup() {
         const mode = getMode();
@@ -2606,92 +3816,461 @@
             </div></div>`;
     }
 
+    let settingsTab = "trade";
+    let settingsQuery = "";
+    let reviewsFolded = null;
+
+    const SETTING_DEPS = {
+        "Greetings.onlyNewChats": { parent: "Greetings.sendGreetings", label: "Приветствие" },
+        "FunPay.multiDelivery": { parent: "FunPay.autoDelivery", label: "Автовыдача" },
+    };
+
+    const SETTINGS_PRESETS = [
+        {
+            id: "basic",
+            title: "Базовый магазин",
+            desc: "Автоподнятие, автовыдача, восстановление, сторож и плохие отзывы",
+            icon: "shield", tint: "green",
+            values: {
+                "FunPay.autoRaise": true, "FunPay.autoDelivery": true,
+                "FunPay.autoRestore": true, "FunPay.autoDisable": true,
+                "CardinalPlus.watchdog": true, "CardinalPlus.badReviewAlert": true,
+            },
+        },
+        {
+            id: "autopilot",
+            title: "Полный автопилот",
+            desc: "Базовый + автоответчик, напоминания, тикеты и отчёт за день",
+            icon: "sparkle", tint: "blue",
+            values: {
+                "FunPay.autoRaise": true, "FunPay.autoResponse": true,
+                "FunPay.autoDelivery": true, "FunPay.autoRestore": true, "FunPay.autoDisable": true,
+                "CardinalPlus.confirmReminder": true, "CardinalPlus.autoTicket": true,
+                "CardinalPlus.waitReply": true, "CardinalPlus.badReviewAlert": true,
+                "CardinalPlus.watchdog": true, "CardinalPlus.dailyReport": true,
+            },
+        },
+        {
+            id: "manual",
+            title: "Всё вручную",
+            desc: "Выключить автодействия бота, оставить только сторож связи",
+            icon: "pause", tint: "amber",
+            values: {
+                "FunPay.autoRaise": false, "FunPay.autoResponse": false, "FunPay.autoDelivery": false,
+                "Greetings.sendGreetings": false, "CardinalPlus.confirmReminder": false,
+                "CardinalPlus.autoTicket": false, "CardinalPlus.watchdog": true,
+            },
+        },
+    ];
+
     async function renderSettings(_, alive) {
-        const desk = isDesktop();
-        paint(pageHead("Настройки") + sk(26, 10, 8) + sk(58 * 6) + sk(26, 10, 8) + sk(58 * 5));
+        paint(pageHead("Настройки") + sk(42, 12, 14) + sk(36, 14, 12) + sk(260) + sk(200));
         let d, bl;
         try { [d, bl] = await Promise.all([api("/api/settings"), api("/api/blacklist")]); }
         catch (e) { if (alive()) paint(pageHead("Настройки") + errorBox(e)); return; }
         if (!alive()) return;
 
-        const blRow = `
-            <button class="item clickable" id="open-bl">
-                <div class="ic tint-red">${icon("users")}</div>
-                <div class="body"><div class="t">Список пользователей</div><div class="s">${bl.users.length ? `${bl.users.length} ${plural(bl.users.length, "покупатель", "покупателя", "покупателей")} · переключатели ниже действуют на них` : "Пока пусто — добавьте ник, чтобы ограничения заработали"}</div></div>
-                <div class="chev">${icon("chevron")}</div>
-            </button>`;
+        // Индексируем все опции и переносим техническую опцию oldMsgGetMode в «Систему → Дополнительно»
         const byKey = {};
+        let oldMsgItem = null;
+        const normalizedGroups = [];
+        for (const g of d.groups || []) {
+            const items = [];
+            for (const i of g.items || []) {
+                const key = `${i.section}.${i.option}`;
+                byKey[key] = i;
+                if (key === "FunPay.oldMsgGetMode") { oldMsgItem = i; continue; }
+                items.push(i);
+            }
+            if (items.length) normalizedGroups.push({ title: g.title, items });
+        }
+        if (oldMsgItem) normalizedGroups.push({ title: "Дополнительно", items: [oldMsgItem], advanced: true });
+
+        const tabForGroup = (g) => {
+            if (g.advanced) return "system";
+            const sec = g.items[0]?.section;
+            if (sec === "BlockList") return "guard";
+            if (g.title === "Контроль и уведомления" || g.title === "Отчёты") return "alerts";
+            return "trade";
+        };
+        const isReviewGroup = (g) => g.items[0]?.section === "ReviewReply";
+
+        const needsText = (i) => !!i.value && (i.fields || []).some((f) => f.type === "textarea" && !String(f.value || "").trim());
         const preview = (i) => {
+            const dep = SETTING_DEPS[`${i.section}.${i.option}`];
+            if (dep && byKey[dep.parent] && !byKey[dep.parent].value) return `Заработает, когда включено «${dep.label}»`;
             if (SETTING_PREVIEW[i.option]) return SETTING_PREVIEW[i.option](i);
             const t = (i.fields || []).find((f) => f.type === "textarea");
             if (!t) return i.hint;
             const v = String(t.value || "").replace(/\s+/g, " ").trim();
-            return v ? `«${v.length > 70 ? v.slice(0, 70) + "…" : v}»` : "Текст не задан — нажмите, чтобы настроить";
+            return v ? `«${v.length > 70 ? v.slice(0, 70) + "…" : v}»` : "Текст не задан — нажмите «Настроить»";
         };
-        const groups = d.groups.map((g) => `<div class="grp">
-            ${sectionHead(g.title)}
-            <div class="list">${g.items[0] && g.items[0].section === "BlockList" ? blRow : ""}${g.items.map((i) => {
-                const key = `${i.section}.${i.option}`;
-                byKey[key] = i;
-                const [ic, tint] = SETTING_ICONS[i.option] || (i.section === "ReviewReply" ? ["star", "amber"] : ["sparkle", "gray"]);
-                const editable = (i.fields || []).length > 0;
-                const sub = editable ? preview(i) : i.hint;
-                return `<div class="item ${editable ? "clickable" : ""}" ${editable ? `data-edit="${esc(key)}" role="button"` : ""}>
-                    <div class="ic tint-${tint}">${icon(ic)}</div>
-                    <div class="body"><div class="t">${esc(i.label)}${editable ? `<span class="edit-hint">${icon("pencil")}</span>` : ""}</div>${sub ? `<div class="s" data-prev="${esc(key)}">${esc(sub)}</div>` : ""}</div>
-                    <span data-stop>${sw(`data-s="${esc(i.section)}" data-o="${esc(i.option)}"`, i.value)}</span>
+
+        const computeIssues = () => {
+            const issues = [];
+            for (const item of Object.values(byKey)) {
+                if (needsText(item)) {
+                    issues.push({
+                        kind: "text", key: `${item.section}.${item.option}`,
+                        text: `«${item.label}» включено, но текст сообщения пустой`,
+                        btn: "Задать текст",
+                    });
+                }
+            }
+            if (byKey["FunPay.oldMsgGetMode"]?.value) {
+                issues.push({
+                    kind: "disable", key: "FunPay.oldMsgGetMode",
+                    text: "Включён «Старый режим сообщений» — плагины могут не получать чаты",
+                    btn: "Выключить",
+                });
+            }
+            for (const [key, dep] of Object.entries(SETTING_DEPS)) {
+                if (byKey[key]?.value && byKey[dep.parent] && !byKey[dep.parent].value) {
+                    issues.push({
+                        kind: "enable", key: dep.parent,
+                        text: `«${byKey[key].label}» включено, но «${dep.label}» выключено`,
+                        btn: `Включить «${dep.label}»`,
+                    });
+                }
+            }
+            return issues;
+        };
+
+        let updInfo = null;
+        const updText = () => {
+            if (!updInfo) return "Проверить, есть ли новая версия";
+            return updInfo.available
+                ? `<span class="upd-new">Доступна версия ${esc(updInfo.latest.version)}</span> · у вас ${esc(updInfo.version)}`
+                : `Версия ${esc(updInfo.version)}${updInfo.configured ? " · проверить новую" : ""}`;
+        };
+
+        const SET_TABS = [
+            ["trade", "Торговля и бот", "sparkle"],
+            ["alerts", "Уведомления", "tg"],
+            ["guard", "Защита", "shield"],
+            ["system", "Система", "sliders"],
+            ["appearance", "Внешний вид", "monitor"],
+        ];
+
+        paint(`${pageHead("Настройки", "Изменения применяются сразу")}
+            <div class="set-top">
+                <label class="search">${icon("search")}<input id="set-q" type="search" placeholder="Найти настройку: автовыдача, тикет, тихие часы, шрифт…" value="${esc(settingsQuery)}" autocomplete="off"></label>
+            </div>
+            <div class="set-layout">
+                <nav class="set-nav" id="set-nav" aria-label="Разделы настроек"></nav>
+                <div class="set-main" id="set-content"></div>
+            </div>`);
+
+        const navEl = $("set-nav");
+        const contentEl = $("set-content");
+
+        const renderToggleRow = (i) => {
+            const key = `${i.section}.${i.option}`;
+            const [ic, tint] = SETTING_ICONS[i.option] || (i.section === "ReviewReply" ? ["star", "amber"] : ["sparkle", "gray"]);
+            const editable = (i.fields || []).length > 0;
+            const warn = needsText(i);
+            const dep = SETTING_DEPS[key];
+            const depOff = (dep && byKey[dep.parent] && !byKey[dep.parent].value) || (i.section === "BlockList" && bl.users.length === 0);
+            const isChild = !!dep;
+            const sub = preview(i);
+            const advBadge = key === "FunPay.oldMsgGetMode" ? ` <span class="badge warn plain" style="margin-left:6px">Для опытных</span>` : "";
+            const editPill = editable
+                ? `<span class="set-edit-pill ${warn ? "warn" : ""}">${icon(warn ? "alert" : "pencil")}<span>${warn ? "Задайте текст" : "Настроить"}</span></span>`
+                : "";
+            return `<div class="item ${editable ? "clickable" : ""} ${depOff ? "is-dep" : ""} ${isChild ? "is-dep-child" : ""}" ${editable ? `data-edit="${esc(key)}" role="button"` : ""}>
+                <div class="ic tint-${tint}">${icon(ic)}</div>
+                <div class="body"><div class="t">${esc(i.label)}${advBadge}</div>${sub ? `<div class="s" data-prev="${esc(key)}">${esc(sub)}</div>` : ""}</div>
+                ${editPill}
+                <span data-stop>${sw(`data-s="${esc(i.section)}" data-o="${esc(i.option)}"`, i.value)}</span>
+            </div>`;
+        };
+
+        const renderGroupBlock = (g, q) => {
+            const isBl = g.items[0]?.section === "BlockList";
+            const items = q ? g.items.filter((i) => `${i.label} ${i.hint || ""} ${g.title} ${preview(i) || ""}`.toLowerCase().includes(q)) : g.items;
+            const blMatch = isBl && (!q || "чёрный список пользователей покупатели чс блокировка".includes(q));
+            if (!items.length && !blMatch) return "";
+
+            const onCnt = g.items.filter((x) => x.value).length;
+            const cntBadge = `<span class="set-cnt ${onCnt ? "on" : ""}">${onCnt} из ${g.items.length} вкл.</span>`;
+            const blRow = blMatch ? `
+                <button class="item clickable" id="open-bl">
+                    <div class="ic tint-red">${icon("users")}</div>
+                    <div class="body"><div class="t">Список пользователей</div><div class="s">${bl.users.length ? `${bl.users.length} ${plural(bl.users.length, "покупатель", "покупателя", "покупателей")} · ограничения ниже действуют на них` : "Пока пусто — добавьте ник, чтобы ограничения ниже заработали"}</div></div>
+                    <div class="chev">${icon("chevron")}</div>
+                </button>` : "";
+
+            if (isReviewGroup(g) && !q) {
+                const folded = reviewsFolded === null ? onCnt === 0 : reviewsFolded;
+                return `<div class="grp ${folded ? "folded" : ""}" id="grp-reviews">
+                    <button type="button" class="set-fold-head" id="toggle-reviews" aria-expanded="${!folded}">
+                        <h3>${esc(g.title)}</h3>
+                        <span class="r">${cntBadge}<span class="chev">${icon("chevron")}</span></span>
+                    </button>
+                    <div class="set-fold-preview" id="preview-reviews">
+                        <span>Автоответы на оценки от 1 ★ до 5 ★ — нажмите, чтобы развернуть</span>
+                        ${icon("chevron")}
+                    </div>
+                    <div class="list">${items.map(renderToggleRow).join("")}</div>
                 </div>`;
-            }).join("")}</div></div>`).join("");
-        const note = `<div class="note">Пункты с карандашом открываются по нажатию — там тексты сообщений. Автоответы на команды, автовыдачу и прокси пока можно настроить через бота — команда <code>/menu</code>.</div>`;
+            }
 
-        const tgGroup = `<div class="grp">${sectionHead("Telegram")}<div class="list">
-            <button class="item clickable" id="open-notif"><div class="ic tint-blue">${icon("tg")}</div><div class="body"><div class="t">Уведомления в Telegram</div><div class="s">Что присылать: заказы, сообщения, отзывы…</div></div><div class="chev">${icon("chevron")}</div></button></div></div>`;
-        const plusGroup = `<div class="grp">${sectionHead("Cardinal Plus")}<div class="list">
-            <button class="item clickable" id="open-update"><div class="ic tint-brand">${icon("refresh")}</div><div class="body"><div class="t">Обновление</div><div class="s" id="upd-sub">Проверить, есть ли новая версия</div></div><div class="chev">${icon("chevron")}</div></button>
-            <button class="item clickable" id="open-restart"><div class="ic tint-red">${icon("power")}</div><div class="body"><div class="t">Рестарт</div><div class="s">Перезапустить Cardinal — около 30 секунд</div></div><div class="chev">${icon("chevron")}</div></button></div></div>`;
-        const dataGroup = desk ? `<div class="grp">${sectionHead("Данные")}<div class="list">
-            <button class="item clickable" id="open-backup"><div class="ic tint-green">${icon("shield")}</div><div class="body"><div class="t">Резервная копия</div><div class="s">Сохранить всё одним файлом или восстановить</div></div><div class="chev">${icon("chevron")}</div></button>
-            <button class="item clickable" id="open-audit"><div class="ic tint-gray">${icon("history")}</div><div class="body"><div class="t">Журнал действий</div><div class="s">Что и когда менялось в приложении</div></div><div class="chev">${icon("chevron")}</div></button></div></div>` : "";
-        paint(pageHead("Настройки", "Изменения применяются сразу") +
-            (desk ? `<div class="settings-cols">${viewGroup()}${tgGroup}${groups}${dataGroup}${plusGroup}</div>${note}` : viewGroup() + tgGroup + groups + plusGroup + note));
-        $("open-notif").addEventListener("click", openNotifications);
-        $("open-update").addEventListener("click", updateSheet);
-        $("open-restart").addEventListener("click", restartSheet);
-        api("/api/plus/update").then((u) => {
-            const s = $("upd-sub");
-            if (!s) return;
-            s.innerHTML = u.available ? `<span class="upd-new">Доступна версия ${esc(u.latest.version)}</span> · у вас ${esc(u.version)}` : `Версия ${esc(u.version)}${u.configured ? " · проверить новую" : ""}`;
-        }).catch(() => {});
-        if (desk) {
-            $("open-backup").addEventListener("click", backupSheet);
-            $("open-audit").addEventListener("click", () => { haptic(); push({ type: "audit" }); });
-        }
+            return `<div class="grp">
+                ${sectionHead(g.title, cntBadge)}
+                <div class="list">${blRow}${items.map(renderToggleRow).join("")}</div>
+            </div>`;
+        };
 
-        $view.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => {
-            haptic();
-            setMode(b.dataset.mode);
-            if (b.dataset.mode === "desktop" && !isDesktop()) toast("Окно слишком узкое — откройте в браузере или разверните", "err");
-        }));
-        $("open-bl").addEventListener("click", () => { haptic(); push({ type: "blacklist" }); });
-        const sb = $("set-browser"); if (sb) sb.addEventListener("click", openInBrowser);
-        const sf = $("set-full"); if (sf) sf.addEventListener("click", goFullscreen);
-        const sl = $("set-logout"); if (sl) sl.addEventListener("click", logout);
+        const renderStaticGroup = (title, rows, q) => {
+            const matched = q ? rows.filter((r) => `${title} ${r.kw}`.toLowerCase().includes(q)) : rows;
+            if (!matched.length) return "";
+            return `<div class="grp">${sectionHead(title)}<div class="list">${matched.map((r) => r.html).join("")}</div></div>`;
+        };
 
-        $view.querySelectorAll("input[data-s]").forEach((inp) => inp.addEventListener("change", async () => {
-            await saveToggle(inp);
-            const item = byKey[`${inp.dataset.s}.${inp.dataset.o}`];
-            if (item) item.value = inp.checked;
-        }));
-        $view.querySelectorAll("[data-edit]").forEach((el) => el.addEventListener("click", (e) => {
-            if (e.target.closest("[data-stop]")) return;
-            const item = byKey[el.dataset.edit];
-            openTextEditor(item, () => {
-                const p = $view.querySelector(`[data-prev="${CSS.escape(el.dataset.edit)}"]`);
-                if (p) p.textContent = preview(item);
-                const sw2 = $view.querySelector(`input[data-s="${CSS.escape(item.section)}"][data-o="${CSS.escape(item.option)}"]`);
-                if (sw2) sw2.checked = item.value;
+        const staticBlocks = {
+            tg: [
+                {
+                    kw: "уведомления telegram телеграм заказы сообщения отзывы звук",
+                    html: `<button class="item clickable" id="open-notif"><div class="ic tint-blue">${icon("tg")}</div><div class="body"><div class="t">Уведомления в Telegram</div><div class="s">Что присылать: заказы, сообщения, отзывы…</div></div><div class="chev">${icon("chevron")}</div></button>`,
+                },
+            ],
+            plus: [
+                {
+                    kw: "обновление версия github скачать cardinal plus",
+                    html: `<button class="item clickable" id="open-update"><div class="ic tint-brand">${icon("refresh")}</div><div class="body"><div class="t">Обновление</div><div class="s" id="upd-sub">${updText()}</div></div><div class="chev">${icon("chevron")}</div></button>`,
+                },
+                {
+                    kw: "рестарт перезапуск перезагрузить cardinal",
+                    html: `<button class="item clickable" id="open-restart"><div class="ic tint-red">${icon("power")}</div><div class="body"><div class="t">Рестарт</div><div class="s">Перезапустить Cardinal — около 30 секунд</div></div><div class="chev">${icon("chevron")}</div></button>`,
+                },
+            ],
+            data: [
+                {
+                    kw: "резервная копия бэкап backup восстановить сохранить файл",
+                    html: `<button class="item clickable" id="open-backup"><div class="ic tint-green">${icon("shield")}</div><div class="body"><div class="t">Резервная копия</div><div class="s">Сохранить всё одним файлом или восстановить</div></div><div class="chev">${icon("chevron")}</div></button>`,
+                },
+                {
+                    kw: "журнал действий аудит история изменений логи",
+                    html: `<button class="item clickable" id="open-audit"><div class="ic tint-gray">${icon("history")}</div><div class="body"><div class="t">Журнал действий</div><div class="s">Что и когда менялось в приложении</div></div><div class="chev">${icon("chevron")}</div></button>`,
+                },
+            ],
+        };
+
+        const renderPresetsBlock = () => {
+            const cards = SETTINGS_PRESETS.map((p) => {
+                const entries = Object.entries(p.values).filter(([k]) => byKey[k]);
+                const active = entries.length > 0 && entries.every(([k, v]) => !!byKey[k].value === v);
+                return `<button type="button" class="preset-card ${active ? "active" : ""}" data-preset="${p.id}">
+                    <div class="pt"><span class="ic tint-${p.tint}">${icon(p.icon)}</span><span>${esc(p.title)}</span>${active ? `<span class="p-act">Активен</span>` : ""}</div>
+                    <div class="ps">${esc(p.desc)}</div>
+                </button>`;
+            }).join("");
+            return `<div class="grp">${sectionHead("Быстрая настройка", `<span class="set-cnt">пресеты в 1 клик</span>`)}<div class="set-presets">${cards}</div></div>`;
+        };
+
+        const renderIssuesBlock = (issues) => {
+            if (!issues.length) return "";
+            return `<div class="set-check-box" id="set-issues">
+                <div class="set-check-h">${icon("alert")}<span>Есть что проверить (${issues.length})</span></div>
+                ${issues.map((it, idx) => `<div class="set-check-row">
+                    <span>${esc(it.text)}</span>
+                    <button type="button" class="btn-sm" data-fix="${idx}">${esc(it.btn)}</button>
+                </div>`).join("")}
+            </div>`;
+        };
+
+        const renderNav = (issues) => {
+            const q = settingsQuery.trim();
+            const counts = {};
+            for (const [id] of SET_TABS) counts[id] = { on: 0, total: 0 };
+            for (const g of normalizedGroups) {
+                const t = tabForGroup(g);
+                counts[t].total += g.items.length;
+                counts[t].on += g.items.filter((x) => x.value).length;
+            }
+            const tradeWarn = issues.some((x) => x.key !== "FunPay.oldMsgGetMode");
+            const sysWarn = issues.some((x) => x.key === "FunPay.oldMsgGetMode");
+            navEl.innerHTML = SET_TABS.map(([id, label, ic]) => {
+                const c = counts[id];
+                const meta = id === "guard"
+                    ? `<span class="st-meta">${bl.users.length}</span>`
+                    : (c.total ? `<span class="st-meta">${c.on}/${c.total}</span>` : "");
+                const dot = ((id === "trade" && tradeWarn) || (id === "system" && sysWarn)) ? `<span class="st-dot" title="Есть незавершённая настройка"></span>` : "";
+                return `<button type="button" class="set-tab ${!q && settingsTab === id ? "active" : ""}" data-stab="${id}">${icon(ic)}<span>${esc(label)}</span>${dot}${meta}</button>`;
+            }).join("");
+            navEl.querySelectorAll("[data-stab]").forEach((b) => b.addEventListener("click", () => {
+                settingsTab = b.dataset.stab;
+                if (settingsQuery) { settingsQuery = ""; $("set-q").value = ""; }
+                haptic("light");
+                drawSettings();
+            }));
+        };
+
+        const applyPreset = (presetId) => {
+            const p = SETTINGS_PRESETS.find((x) => x.id === presetId);
+            if (!p) return;
+            const changes = Object.entries(p.values)
+                .filter(([k, v]) => byKey[k] && !!byKey[k].value !== v)
+                .map(([k, v]) => ({ item: byKey[k], value: v }));
+            if (!changes.length) { toast(`Пресет «${p.title}» уже активен`); return; }
+            const rows = changes.map((c) => `<div class="preset-diff-row"><span>${esc(c.item.label)}</span><span class="${c.value ? "b-on" : "b-off"}">${c.value ? "Включить" : "Выключить"}</span></div>`).join("");
+            const sh = openSheet(`<div class="detail">
+                <div class="head">
+                    <div class="ic tint-${p.tint}" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon(p.icon)}</div>
+                    <div style="flex:1;min-width:0"><div class="title">${esc(p.title)}</div><div class="sub">${esc(p.desc)}</div></div>
+                </div>
+                <div class="preset-diff">${rows}</div>
+                <div style="display:flex;gap:8px">
+                    <button type="button" class="btn secondary" id="pr-cancel" style="margin:0">Отмена</button>
+                    <button type="button" class="btn" id="pr-apply" style="margin:0">${icon("check")}Применить</button>
+                </div>
+            </div>`);
+            sh.querySelector("#pr-cancel").addEventListener("click", () => closeSheet());
+            sh.querySelector("#pr-apply").addEventListener("click", async (e) => {
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                haptic("medium");
+                let ok = 0;
+                for (const c of changes) {
+                    try {
+                        const r = await api("/api/settings", { method: "POST", body: { section: c.item.section, option: c.item.option, value: c.value } });
+                        c.item.value = r.value;
+                        ok++;
+                    } catch (err) { toast(`${c.item.label}: ${err.message}`, "err"); }
+                }
+                closeSheet();
+                if (ok) { notify("success"); toast(`Применено: ${p.title}`); }
+                drawSettings();
             });
-        }));
+        };
+
+        const drawSettings = () => {
+            const q = settingsQuery.trim().toLowerCase();
+            const issues = computeIssues();
+            renderNav(issues);
+
+            const parts = [];
+            if (q) {
+                for (const g of normalizedGroups) {
+                    const b = renderGroupBlock(g, q);
+                    if (b) parts.push(b);
+                }
+                const sTg = renderStaticGroup("Telegram", staticBlocks.tg, q); if (sTg) parts.push(sTg);
+                const sData = renderStaticGroup("Данные", staticBlocks.data, q); if (sData) parts.push(sData);
+                const sPlus = renderStaticGroup("Cardinal Plus", staticBlocks.plus, q); if (sPlus) parts.push(sPlus);
+                if ("персонализация дизайн тема светлая тёмная авто фон волны призмы сетка шрифт aero классика кардинал".includes(q) || q.split(/\s+/).some((w) => w.length > 2 && "персонализация дизайн тема светлая тёмная фон шрифт aero классика кардинал".includes(w))) {
+                    parts.push(personalizationGroup());
+                }
+                if ("вид приложения мобильный панель браузер развернуть окно выйти сессия".includes(q) || q.split(/\s+/).some((w) => w.length > 2 && "вид приложения мобильный панель браузер выйти".includes(w))) {
+                    parts.push(viewGroup());
+                }
+                contentEl.innerHTML = `
+                    <div class="set-search-bar">
+                        <span>Результаты поиска по всем разделам</span>
+                        <button type="button" class="lots-reset-link" id="set-q-clear">Сбросить поиск</button>
+                    </div>
+                    ${parts.length ? parts.join("") : emptyBox("search", "Ничего не нашлось", "Попробуйте другое слово, например: автовыдача, тикет, шрифт")}`;
+            } else if (settingsTab === "trade") {
+                if (issues.length) parts.push(renderIssuesBlock(issues));
+                parts.push(renderPresetsBlock());
+                for (const g of normalizedGroups.filter((x) => tabForGroup(x) === "trade")) parts.push(renderGroupBlock(g, ""));
+                parts.push(`<div class="note">Пункты с кнопкой «Настроить» открываются по нажатию — там тексты сообщений и таймеры. Автоответы на команды, автовыдачу и прокси пока можно настроить через бота — команда <code>/menu</code>.</div>`);
+                contentEl.innerHTML = parts.join("");
+            } else if (settingsTab === "alerts") {
+                for (const g of normalizedGroups.filter((x) => tabForGroup(x) === "alerts")) parts.push(renderGroupBlock(g, ""));
+                parts.push(renderStaticGroup("Telegram", staticBlocks.tg, ""));
+                contentEl.innerHTML = parts.join("");
+            } else if (settingsTab === "guard") {
+                for (const g of normalizedGroups.filter((x) => tabForGroup(x) === "guard")) parts.push(renderGroupBlock(g, ""));
+                contentEl.innerHTML = parts.join("");
+            } else if (settingsTab === "system") {
+                parts.push(renderStaticGroup("Cardinal Plus", staticBlocks.plus, ""));
+                parts.push(renderStaticGroup("Данные", staticBlocks.data, ""));
+                for (const g of normalizedGroups.filter((x) => tabForGroup(x) === "system")) parts.push(renderGroupBlock(g, ""));
+                contentEl.innerHTML = parts.join("");
+            } else if (settingsTab === "appearance") {
+                parts.push(personalizationGroup());
+                parts.push(viewGroup());
+                contentEl.innerHTML = parts.join("");
+            }
+
+            // Привязка обработчиков в текущей вкладке
+            bindPersonalization();
+            initAeroSegs(contentEl);
+
+            const clr = $("set-q-clear");
+            if (clr) clr.addEventListener("click", () => { settingsQuery = ""; $("set-q").value = ""; haptic("light"); drawSettings(); });
+            const tr = $("toggle-reviews");
+            const pr = $("preview-reviews");
+            const toggleRev = () => {
+                const grp = $("grp-reviews");
+                if (!grp) return;
+                reviewsFolded = !grp.classList.contains("folded");
+                grp.classList.toggle("folded", reviewsFolded);
+                if (tr) tr.setAttribute("aria-expanded", String(!reviewsFolded));
+                haptic("light");
+            };
+            if (tr) tr.addEventListener("click", toggleRev);
+            if (pr) pr.addEventListener("click", toggleRev);
+
+            contentEl.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => applyPreset(b.dataset.preset)));
+            contentEl.querySelectorAll("[data-fix]").forEach((b) => b.addEventListener("click", async () => {
+                const it = issues[+b.dataset.fix];
+                if (!it) return;
+                const item = byKey[it.key];
+                if (!item) return;
+                if (it.kind === "text") {
+                    openTextEditor(item, drawSettings);
+                } else {
+                    const nextVal = it.kind === "enable";
+                    b.disabled = true;
+                    try {
+                        const r = await api("/api/settings", { method: "POST", body: { section: item.section, option: item.option, value: nextVal } });
+                        item.value = r.value;
+                        toast(nextVal ? `Включено: ${item.label}` : `Выключено: ${item.label}`);
+                        drawSettings();
+                    } catch (e) { toast(e.message, "err"); b.disabled = false; }
+                }
+            }));
+
+            const onNotif = $("open-notif"); if (onNotif) onNotif.addEventListener("click", openNotifications);
+            const onUpd = $("open-update"); if (onUpd) onUpd.addEventListener("click", updateSheet);
+            const onRes = $("open-restart"); if (onRes) onRes.addEventListener("click", restartSheet);
+            const onBak = $("open-backup"); if (onBak) onBak.addEventListener("click", backupSheet);
+            const onAud = $("open-audit"); if (onAud) onAud.addEventListener("click", () => { haptic(); push({ type: "audit" }); });
+            const onBl = $("open-bl"); if (onBl) onBl.addEventListener("click", () => { haptic(); push({ type: "blacklist" }); });
+            const sb = $("set-browser"); if (sb) sb.addEventListener("click", openInBrowser);
+            const sf = $("set-full"); if (sf) sf.addEventListener("click", goFullscreen);
+            const sl = $("set-logout"); if (sl) sl.addEventListener("click", logout);
+
+            contentEl.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => {
+                haptic();
+                setMode(b.dataset.mode);
+                if (b.dataset.mode === "desktop" && !isDesktop()) toast("Окно слишком узкое — откройте в браузере или разверните", "err");
+            }));
+
+            contentEl.querySelectorAll("input[data-s]").forEach((inp) => inp.addEventListener("change", async () => {
+                await saveToggle(inp);
+                const item = byKey[`${inp.dataset.s}.${inp.dataset.o}`];
+                if (item) item.value = inp.checked;
+                drawSettings();
+            }));
+            contentEl.querySelectorAll("[data-edit]").forEach((el) => el.addEventListener("click", (e) => {
+                if (e.target.closest("[data-stop]")) return;
+                const item = byKey[el.dataset.edit];
+                openTextEditor(item, drawSettings);
+            }));
+        };
+
+        $("set-q").addEventListener("input", (e) => { settingsQuery = e.target.value; drawSettings(); });
+        drawSettings();
+
+        api("/api/plus/update").then((u) => {
+            if (!alive()) return;
+            updInfo = u;
+            const s = $("upd-sub");
+            if (s) s.innerHTML = updText();
+        }).catch(() => {});
     }
 
     async function saveToggle(inp) {
@@ -3437,6 +5016,15 @@
     // ---------- Лоты ----------
     let lotsFilter = "";
     let lotsQuery = "";
+    let lotsGame = "";
+    let lotsSub = "";
+    let lotsAuto = "";
+    let lotsStock = "";
+    let lotsServer = "";
+    let lotsPriceMin = "";
+    let lotsPriceMax = "";
+    let lotsSort = "";
+    let lotsFiltersOpen = false;
     const collapsedGames = new Set();
     let lotsData = null;
 
@@ -3477,12 +5065,89 @@
             return;
         }
 
+        // Актуализируем выбранные фильтры, если список игр/разделов изменился
+        if (lotsGame && !games.some((g) => String(g.id) === lotsGame)) lotsGame = "";
+        const servers = [...new Set(flat.map((l) => l.server).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
+        if (lotsServer && !servers.includes(lotsServer)) lotsServer = "";
+        const subsForGame = (gid) => {
+            const src = gid ? games.filter((g) => String(g.id) === gid) : games;
+            const list = src.flatMap((g) => g.subcategories.map((s) => ({ id: String(s.id), name: s.name, game: g.name, count: s.lots.length })));
+            const dupNames = new Set(list.filter((x, i, a) => a.findIndex((y) => y.name === x.name) !== i).map((x) => x.name));
+            return list.map((x) => ({ ...x, label: !gid && dupNames.has(x.name) ? `${x.name} — ${x.game}` : x.name }));
+        };
+        if (lotsSub && !subsForGame(lotsGame).some((s) => s.id === lotsSub)) lotsSub = "";
+        const subOptionsHtml = (gid) => {
+            const items = subsForGame(gid);
+            return `<option value="">Все разделы (${items.length})</option>` +
+                items.map((s) => `<option value="${esc(s.id)}" ${s.id === lotsSub ? "selected" : ""}>${esc(s.label)} (${s.count})</option>`).join("");
+        };
+
+        const SORT_OPTS = [
+            ["", "По категории (А–Я)"],
+            ["price_asc", "Сначала дешевле"],
+            ["price_desc", "Сначала дороже"],
+            ["title", "По названию (А–Я)"],
+            ["amount_desc", "Больше в наличии"],
+            ["active_first", "Сначала активные"],
+        ];
         const chips = [["", "Все", flat.length], ["on", "Активные", activeCnt], ["off", "Выключенные", flat.length - activeCnt]];
         paint(`${head(sub, right)}${demoBanner}${stockEntryHtml()}
-            <div class="${isDesktop() ? "toolbar" : ""}">
-                <label class="search">${icon("search")}<input id="lq" type="search" placeholder="Поиск по названию или игре" value="${esc(lotsQuery)}" autocomplete="off"></label>
+            <div class="lots-bar">
+                <label class="search">${icon("search")}<input id="lq" type="search" placeholder="Поиск по названию, игре, разделу, серверу" value="${esc(lotsQuery)}" autocomplete="off"></label>
                 <div class="chips">${chips.map(([v, l, n]) => `<button class="chip ${v === lotsFilter ? "active" : ""}" data-lf="${v}">${l}<span class="n">${n}</span></button>`).join("")}</div>
+                <div class="lots-controls">
+                    <select id="lots-game" class="lots-sel ${lotsGame ? "active" : ""}" aria-label="Фильтр по игре">
+                        <option value="">Все игры (${games.length})</option>
+                        ${games.map((g) => `<option value="${esc(g.id)}" ${String(g.id) === lotsGame ? "selected" : ""}>${esc(g.name)} (${g.total})</option>`).join("")}
+                    </select>
+                    <select id="lots-sort" class="lots-sel ${lotsSort ? "active" : ""}" aria-label="Сортировка лотов">
+                        ${SORT_OPTS.map(([v, l]) => `<option value="${v}" ${v === lotsSort ? "selected" : ""}>${l}</option>`).join("")}
+                    </select>
+                    <button class="btn-sm lots-more-btn ${lotsFiltersOpen ? "open" : ""}" id="lots-more-btn" type="button" aria-expanded="${lotsFiltersOpen}">
+                        ${icon("sliders")}<span>Фильтры</span><span class="badge-n" id="lots-fcount" style="display:none"></span>
+                    </button>
+                </div>
             </div>
+            <div class="lots-panel ${lotsFiltersOpen ? "open" : ""}" id="lots-panel">
+                <div class="lots-fgrid">
+                    <div class="lots-fg">
+                        <label for="lots-sub">Раздел</label>
+                        <select id="lots-sub">${subOptionsHtml(lotsGame)}</select>
+                    </div>
+                    <div class="lots-fg">
+                        <label for="lots-auto">Автовыдача FunPay</label>
+                        <select id="lots-auto">
+                            <option value="" ${lotsAuto === "" ? "selected" : ""}>Любая</option>
+                            <option value="yes" ${lotsAuto === "yes" ? "selected" : ""}>С автовыдачей</option>
+                            <option value="no" ${lotsAuto === "no" ? "selected" : ""}>Без автовыдачи</option>
+                        </select>
+                    </div>
+                    <div class="lots-fg">
+                        <label for="lots-stock">Наличие</label>
+                        <select id="lots-stock">
+                            <option value="" ${lotsStock === "" ? "selected" : ""}>Любое</option>
+                            <option value="in" ${lotsStock === "in" ? "selected" : ""}>В наличии</option>
+                            <option value="out" ${lotsStock === "out" ? "selected" : ""}>Нет в наличии (0)</option>
+                        </select>
+                    </div>
+                    ${servers.length ? `<div class="lots-fg">
+                        <label for="lots-server">Сервер</label>
+                        <select id="lots-server">
+                            <option value="">Все серверы (${servers.length})</option>
+                            ${servers.map((sv) => `<option value="${esc(sv)}" ${sv === lotsServer ? "selected" : ""}>${esc(sv)}</option>`).join("")}
+                        </select>
+                    </div>` : ""}
+                    <div class="lots-fg">
+                        <label>Цена</label>
+                        <div class="lots-price-row">
+                            <input id="lots-pmin" type="number" inputmode="decimal" min="0" step="any" placeholder="От" value="${esc(lotsPriceMin)}">
+                            <span class="dash">—</span>
+                            <input id="lots-pmax" type="number" inputmode="decimal" min="0" step="any" placeholder="До" value="${esc(lotsPriceMax)}">
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="lots-status-bar" id="lots-status" style="display:none"></div>
             ${d.errors.length ? `<div class="note" style="margin:-4px 6px 12px">Не загрузилось: ${esc(d.errors.join(", "))}</div>` : ""}
             <div id="lots-list"></div>
             ${lotsSel ? `<div class="selbar" id="selbar">
@@ -3493,6 +5158,9 @@
             ${d.demo || lotsSel ? "" : addSubBlock()}`);
 
         const listEl = $("lots-list");
+        const statusBar = $("lots-status");
+        const fCountEl = $("lots-fcount");
+        const moreBtn = $("lots-more-btn");
         let visible = [];   // id лотов, которые сейчас видны (с учётом поиска и фильтра)
         const cb = (attrs, on) => `<input type="checkbox" class="lot-cb" ${attrs} ${on ? "checked" : ""} aria-label="Выбрать">`;
         // галочки игр и разделов: все выбраны / часть / ничего
@@ -3515,24 +5183,152 @@
             $("sel-all").textContent = allOn ? "Снять все" : "Выбрать все";
             ["sel-bulk", "sel-del"].forEach((id) => { $(id).disabled = !n; $(id).style.opacity = n ? 1 : .45; });
         };
+
+        const cmpLots = (a, b) => {
+            if (lotsSort === "price_asc") return (Number(a.price) || 0) - (Number(b.price) || 0);
+            if (lotsSort === "price_desc") return (Number(b.price) || 0) - (Number(a.price) || 0);
+            if (lotsSort === "title") return String(a.title || "").localeCompare(String(b.title || ""), "ru");
+            if (lotsSort === "amount_desc") return (b.amount ?? -1) - (a.amount ?? -1);
+            if (lotsSort === "active_first") return (b.active ? 1 : 0) - (a.active ? 1 : 0);
+            return 0;
+        };
+
+        const syncFilterUi = (shownCount) => {
+            const extraN = [lotsSub, lotsAuto, lotsStock, lotsServer, lotsPriceMin !== "" || lotsPriceMax !== ""].filter(Boolean).length;
+            if (fCountEl) {
+                fCountEl.textContent = extraN;
+                fCountEl.style.display = extraN ? "" : "none";
+            }
+            if (moreBtn) moreBtn.classList.toggle("has-filters", extraN > 0);
+            const gSel = $("lots-game"); if (gSel) gSel.classList.toggle("active", !!lotsGame);
+            const sSel = $("lots-sort"); if (sSel) sSel.classList.toggle("active", !!lotsSort);
+
+            const tags = [];
+            if (lotsGame) {
+                const g = games.find((x) => String(x.id) === lotsGame);
+                if (g) tags.push(["game", `Игра: ${g.name}`]);
+            }
+            if (lotsSub) {
+                const s = subsForGame(lotsGame).find((x) => x.id === lotsSub);
+                if (s) tags.push(["sub", `Раздел: ${s.name}`]);
+            }
+            if (lotsAuto === "yes") tags.push(["auto", "С автовыдачей"]);
+            if (lotsAuto === "no") tags.push(["auto", "Без автовыдачи"]);
+            if (lotsStock === "in") tags.push(["stock", "В наличии"]);
+            if (lotsStock === "out") tags.push(["stock", "Нет в наличии"]);
+            if (lotsServer) tags.push(["server", `Сервер: ${lotsServer}`]);
+            if (lotsPriceMin !== "" || lotsPriceMax !== "") {
+                const pTxt = lotsPriceMin !== "" && lotsPriceMax !== "" ? `${lotsPriceMin}–${lotsPriceMax}`
+                    : lotsPriceMin !== "" ? `от ${lotsPriceMin}` : `до ${lotsPriceMax}`;
+                tags.push(["price", `Цена: ${pTxt}`]);
+            }
+            if (lotsSort) {
+                const lbl = SORT_OPTS.find(([v]) => v === lotsSort)?.[1];
+                if (lbl) tags.push(["sort", lbl]);
+            }
+
+            const hasAnything = !!(lotsQuery.trim() || lotsFilter || tags.length);
+            if (!statusBar) return;
+            if (!hasAnything) {
+                statusBar.style.display = "none";
+                statusBar.innerHTML = "";
+                return;
+            }
+            statusBar.style.display = "";
+            statusBar.innerHTML = `
+                <div class="lots-tags">
+                    <span>Показано <b>${shownCount}</b> из ${flat.length}</span>
+                    ${tags.map(([k, lbl]) => `<span class="lots-tag">${esc(lbl)}<button type="button" data-rm-f="${k}" aria-label="Убрать фильтр">${icon("close")}</button></span>`).join("")}
+                </div>
+                <button type="button" class="lots-reset-link" id="lots-reset">Сбросить фильтры</button>`;
+            statusBar.querySelectorAll("[data-rm-f]").forEach((b) => b.addEventListener("click", () => {
+                const k = b.dataset.rmF;
+                if (k === "game") { lotsGame = ""; $("lots-game").value = ""; refreshSubSelect(); }
+                else if (k === "sub") { lotsSub = ""; $("lots-sub").value = ""; }
+                else if (k === "auto") { lotsAuto = ""; $("lots-auto").value = ""; }
+                else if (k === "stock") { lotsStock = ""; $("lots-stock").value = ""; }
+                else if (k === "server") { lotsServer = ""; const el = $("lots-server"); if (el) el.value = ""; }
+                else if (k === "price") { lotsPriceMin = ""; lotsPriceMax = ""; $("lots-pmin").value = ""; $("lots-pmax").value = ""; }
+                else if (k === "sort") { lotsSort = ""; $("lots-sort").value = ""; }
+                haptic("light");
+                draw();
+            }));
+            const rst = $("lots-reset");
+            if (rst) rst.addEventListener("click", resetFilters);
+        };
+
+        const refreshSubSelect = () => {
+            const subEl = $("lots-sub");
+            if (!subEl) return;
+            const avail = subsForGame(lotsGame);
+            if (lotsSub && !avail.some((s) => s.id === lotsSub)) lotsSub = "";
+            subEl.innerHTML = subOptionsHtml(lotsGame);
+            subEl.value = lotsSub;
+        };
+
+        const resetFilters = () => {
+            lotsFilter = ""; lotsQuery = ""; lotsGame = ""; lotsSub = "";
+            lotsAuto = ""; lotsStock = ""; lotsServer = "";
+            lotsPriceMin = ""; lotsPriceMax = ""; lotsSort = "";
+            if ($("lq")) $("lq").value = "";
+            if ($("lots-game")) $("lots-game").value = "";
+            if ($("lots-sort")) $("lots-sort").value = "";
+            if ($("lots-auto")) $("lots-auto").value = "";
+            if ($("lots-stock")) $("lots-stock").value = "";
+            if ($("lots-server")) $("lots-server").value = "";
+            if ($("lots-pmin")) $("lots-pmin").value = "";
+            if ($("lots-pmax")) $("lots-pmax").value = "";
+            refreshSubSelect();
+            $view.querySelectorAll("[data-lf]").forEach((x) => x.classList.toggle("active", x.dataset.lf === ""));
+            haptic("light");
+            draw();
+        };
+
         const draw = () => {
             const q = lotsQuery.trim().toLowerCase();
-            const match = (l, g) => (!lotsFilter || (lotsFilter === "on") === l.active) &&
-                (!q || [l.title, g.name, l.server, l.side].some((x) => String(x || "").toLowerCase().includes(q)));
+            const minP = lotsPriceMin !== "" ? parseFloat(String(lotsPriceMin).replace(",", ".")) : NaN;
+            const maxP = lotsPriceMax !== "" ? parseFloat(String(lotsPriceMax).replace(",", ".")) : NaN;
+            const hasFilter = !!(q || lotsFilter || lotsGame || lotsSub || lotsAuto || lotsStock || lotsServer || !Number.isNaN(minP) || !Number.isNaN(maxP));
+            const match = (l, g, s) => {
+                if (lotsFilter && (lotsFilter === "on") !== !!l.active) return false;
+                if (lotsGame && String(g.id) !== lotsGame) return false;
+                if (lotsSub && String(s.id) !== lotsSub) return false;
+                if (lotsAuto === "yes" && !l.auto) return false;
+                if (lotsAuto === "no" && l.auto) return false;
+                if (lotsStock === "in" && !(l.amount == null || l.amount > 0)) return false;
+                if (lotsStock === "out" && !(l.amount != null && l.amount <= 0)) return false;
+                if (lotsServer && l.server !== lotsServer) return false;
+                if (!Number.isNaN(minP) && Number(l.price) < minP) return false;
+                if (!Number.isNaN(maxP) && Number(l.price) > maxP) return false;
+                if (q && ![l.title, g.name, s.name, l.server, l.side].some((x) => String(x || "").toLowerCase().includes(q))) return false;
+                return true;
+            };
+
+            let groups = games.map((g) => {
+                const subs = g.subcategories.map((s) => {
+                    const matched = s.lots.filter((l) => match(l, g, s));
+                    if (lotsSort) matched.sort(cmpLots);
+                    return { ...s, lots: matched };
+                }).filter((s) => s.lots.length);
+                return { g, subs };
+            }).filter((x) => x.subs.length);
+
+            if (lotsSort && lotsSort !== "title") {
+                groups.sort((a, b) => cmpLots(a.subs[0].lots[0], b.subs[0].lots[0]));
+            }
+
             visible = [];
-            const html = games.map((g) => {
-                const subs = g.subcategories.map((s) => ({ ...s, lots: s.lots.filter((l) => match(l, g)) })).filter((s) => s.lots.length);
-                if (!subs.length) return "";
+            const html = groups.map(({ g, subs }) => {
                 const gIds = subs.flatMap((s) => s.lots.map((l) => l.id));
                 visible.push(...gIds);
-                const collapsed = collapsedGames.has(g.id) && !q;
+                const collapsed = collapsedGames.has(g.id) && !hasFilter;
                 return `
                     <div class="game ${collapsed ? "collapsed" : ""}" data-game="${g.id}">
                         <div class="game-h">
                             ${lotsSel ? `<label class="sel-box" title="Выбрать все лоты ${esc(g.name)}">${cb(`data-sel-group="${gIds.join(",")}"`, false)}</label>` : ""}
                             <button class="game-t" data-collapse="${g.id}">
                                 <div class="g-ic" style="background:${gameGradient(g.name)}">${esc((g.name || "?")[0].toUpperCase())}</div>
-                                <div style="min-width:0;flex:1"><div class="t">${esc(g.name)}</div><div class="s">активно ${g.active} из ${g.total}</div></div>
+                                <div style="min-width:0;flex:1"><div class="t">${esc(g.name)}</div><div class="s">активно ${g.active} из ${g.total}${hasFilter && gIds.length !== g.total ? ` · показано ${gIds.length}` : ""}</div></div>
                                 <span class="chev rot">${icon("chevron")}</span>
                             </button>
                             ${lotsSel ? "" : `<button class="btn-sm" data-bulk-game="${g.id}">${icon("coins")}Цены</button>`}
@@ -3556,8 +5352,9 @@
                         </div>
                     </div>`;
             }).join("");
-            listEl.innerHTML = html || emptyBox("search", "Ничего не нашлось", "Попробуйте другой запрос или фильтр");
-            buildAzIndex(listEl);
+            listEl.innerHTML = html || emptyBox("search", "Ничего не нашлось", "Попробуйте другой запрос или сбросьте фильтры");
+            syncFilterUi(visible.length);
+            if (!lotsSort || lotsSort === "title") buildAzIndex(listEl); else removeAzIndex();
             if (lotsSel) {
                 listEl.querySelectorAll("[data-sel-group]").forEach((i) => i.addEventListener("change", () => {
                     const ids = i.dataset.selGroup.split(",").map(Number);
@@ -3622,6 +5419,22 @@
             draw();
         }));
         $("lq").addEventListener("input", (e) => { lotsQuery = e.target.value; draw(); });
+        $("lots-game").addEventListener("change", (e) => { lotsGame = e.target.value; refreshSubSelect(); haptic("light"); draw(); });
+        $("lots-sort").addEventListener("change", (e) => { lotsSort = e.target.value; haptic("light"); draw(); });
+        $("lots-more-btn").addEventListener("click", () => {
+            lotsFiltersOpen = !lotsFiltersOpen;
+            $("lots-panel").classList.toggle("open", lotsFiltersOpen);
+            $("lots-more-btn").classList.toggle("open", lotsFiltersOpen);
+            $("lots-more-btn").setAttribute("aria-expanded", String(lotsFiltersOpen));
+            haptic("light");
+        });
+        $("lots-sub").addEventListener("change", (e) => { lotsSub = e.target.value; haptic("light"); draw(); });
+        $("lots-auto").addEventListener("change", (e) => { lotsAuto = e.target.value; haptic("light"); draw(); });
+        $("lots-stock").addEventListener("change", (e) => { lotsStock = e.target.value; haptic("light"); draw(); });
+        const svEl = $("lots-server");
+        if (svEl) svEl.addEventListener("change", (e) => { lotsServer = e.target.value; haptic("light"); draw(); });
+        $("lots-pmin").addEventListener("input", (e) => { lotsPriceMin = e.target.value; draw(); });
+        $("lots-pmax").addEventListener("input", (e) => { lotsPriceMax = e.target.value; draw(); });
         const ba = $("bulk-all");
         if (ba) ba.addEventListener("click", () => openBulk({ title: "Все игры", lots: flat }, () => renderLots(null, alive, "silent")));
         // режим выбора
@@ -4023,9 +5836,27 @@
 
     // ---------- Чёрный список ----------
     function confirmDialog(text) {
+        const msg = String(text ?? "");
         return new Promise((resolve) => {
-            if (inTelegram && tg.showConfirm && tg.isVersionAtLeast && tg.isVersionAtLeast("6.2")) tg.showConfirm(text, (ok) => resolve(!!ok));
-            else resolve(window.confirm(text));
+            // У tg.showConfirm жёсткий лимит 256 символов — при превышении Telegram молча кидает ошибку.
+            if (inTelegram && tg.showConfirm && tg.isVersionAtLeast && tg.isVersionAtLeast("6.2") && msg.length <= 250) {
+                try { tg.showConfirm(msg, (ok) => resolve(!!ok)); return; } catch (e) {}
+            }
+            if (!inTelegram && msg.length <= 250) { resolve(window.confirm(msg)); return; }
+            let done = false;
+            const finish = (v) => { if (done) return; done = true; closeSheet(); resolve(v); };
+            const sh = openSheet(`<div class="detail">
+                <div class="head"><div class="title">Подтверждение</div></div>
+                <div class="rv-quote" style="margin-bottom:14px">${esc(msg)}</div>
+                <div style="display:flex;gap:8px">
+                    <button type="button" class="btn secondary" id="cf-no" style="margin:0">Отмена</button>
+                    <button type="button" class="btn" id="cf-yes" style="margin:0">${icon("check")}Подтвердить</button>
+                </div>
+            </div>`);
+            sh.querySelector("#cf-no").addEventListener("click", () => finish(false));
+            sh.querySelector("#cf-yes").addEventListener("click", () => finish(true));
+            const bd = document.querySelector(".sheet-backdrop");
+            if (bd) bd.addEventListener("click", () => finish(false), { once: true });
         });
     }
 

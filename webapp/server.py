@@ -191,6 +191,11 @@ class TTLCache:
             self._data[key] = (time.time(), value)
         return value
 
+    def peek(self, key: str):
+        with self._lock:
+            hit = self._data.get(key)
+            return hit[1] if hit else None
+
     def drop(self, key: str):
         with self._lock:
             self._data.pop(key, None)
@@ -231,8 +236,11 @@ class WebApp:
         self.chats.on_fetch = lambda chat_id, name, messages: self.inbox.archive(messages, chat_id, name)
         self.reviews = Reviews(cardinal, self.automation, self.sales)
         self.reviews.install()
-        self.pulse = {"orders": 0, "lots": 0, "chats": 0, "reviews": 0, "stock": 0}
+        self.pulse = {"orders": 0, "lots": 0, "chats": 0, "reviews": 0, "stock": 0, "balance": 0}
         self._pulse_lock = threading.Lock()
+        self._balance_lock = threading.Lock()
+        self._balance_refreshed_at = time.time() if cardinal.balance is not None else 0.0
+        self._balance_refreshing = False
         self._install_pulse()
         self.business = Business()
         self.schedule = Schedule(self.lots, self.audit)
@@ -244,6 +252,46 @@ class WebApp:
         with self._pulse_lock:
             for k in keys:
                 self.pulse[k] = self.pulse.get(k, 0) + 1
+
+    @staticmethod
+    def _balance_tuple(b) -> tuple | None:
+        if b is None:
+            return None
+        return (b.total_rub, b.available_rub, b.total_usd, b.available_usd, b.total_eur, b.available_eur)
+
+    def _schedule_balance_refresh(self, min_age: float = 60.0, delay: float = 0.0) -> None:
+        """Фоновое обновление баланса FunPay без блокировки HTTP и без спама запросами."""
+        crd = self.cardinal
+        if not getattr(crd.account, "id", None):
+            return
+        now = time.time()
+        with self._balance_lock:
+            if self._balance_refreshing:
+                return
+            if self._balance_refreshed_at and (now - self._balance_refreshed_at) < min_age:
+                return
+            self._balance_refreshing = True
+
+        def _worker():
+            try:
+                if delay > 0:
+                    time.sleep(delay)
+                old_sig = self._balance_tuple(crd.balance)
+                new_bal = crd.get_balance()
+                crd.balance = new_bal
+                with self._balance_lock:
+                    self._balance_refreshed_at = time.time()
+                if self._balance_tuple(new_bal) != old_sig:
+                    self.bump("balance")
+            except Exception:
+                with self._balance_lock:
+                    self._balance_refreshed_at = time.time() - max(0.0, min_age - 30.0)
+                logger.debug("TRACEBACK", exc_info=True)
+            finally:
+                with self._balance_lock:
+                    self._balance_refreshing = False
+
+        threading.Thread(target=_worker, daemon=True, name="webapp-balance").start()
 
     def _install_pulse(self) -> None:
         """События Cardinal → сбросить устаревшие данные и увеличить счётчики. Приложение раз в несколько секунд
@@ -263,10 +311,12 @@ class WebApp:
             self.cache.drop("orders")
             self.lots.mark_stale()          # количество и включённость лотов могли поменяться
             self.bump("orders", "lots")
+            self._schedule_balance_refresh(min_age=15.0, delay=2.0)
 
         def on_status(*_):
             self.cache.drop("orders")
             self.bump("orders")
+            self._schedule_balance_refresh(min_age=15.0, delay=2.0)
 
         def on_message(_c, event, *_):
             kind = str(getattr(getattr(getattr(event, "message", None), "type", None), "name", "") or "")
@@ -490,6 +540,8 @@ class WebApp:
 
         @self.route("GET", "/api/pulse")
         def pulse(user, m, q, body):
+            # Пока приложение открыто, баланс обновляется в фоне не чаще раза в минуту.
+            self._schedule_balance_refresh(min_age=60.0)
             with self._pulse_lock:
                 return {"v": dict(self.pulse)}
 
@@ -585,6 +637,9 @@ class WebApp:
         def refresh_balance(user, m, q, body):
             try:
                 crd.balance = crd.get_balance()
+                with self._balance_lock:
+                    self._balance_refreshed_at = time.time()
+                self.bump("balance")
             except Exception:
                 logger.debug("TRACEBACK", exc_info=True)
                 raise ApiError("Не удалось обновить баланс, попробуйте позже.", 424)
@@ -666,8 +721,14 @@ class WebApp:
         def chats_list(user, m, q, body):
             result = chats_call(self.chats.list)
             waiting = self.inbox.waiting_info()
+            cached_orders = self.cache.peek("orders") or []
+            buyers_all = {str(o.get("buyer") or "").lower() for o in cached_orders}
+            buyers_paid = {str(o.get("buyer") or "").lower() for o in cached_orders if o.get("status") == "paid"}
             for c in result["chats"]:
                 c["waiting"] = waiting.get(c["id"])
+                nm = str(c.get("name") or "").lower()
+                c["has_order"] = nm in buyers_all
+                c["paid_order"] = nm in buyers_paid
             result["waiting"] = sum(1 for c in result["chats"] if c["waiting"] is not None)
             return result
 
@@ -991,7 +1052,19 @@ class WebApp:
                 lot["unit_cost"] = p.get("unit_cost")
             # себестоимость можно задать для любого товара за период, не только из топа
             titles = sorted({o.get("description") or "—" for o in orders if o.get("status") not in ("refunded", "partially_refunded")})
-            return {"ready": True, "summary": summary, "partial": r["partial"],
+            prev_summary = None
+            try:
+                cur_since = datetime.datetime.combine(datetime.date.today() - datetime.timedelta(days=days - 1), datetime.time())
+                prev_since = cur_since - datetime.timedelta(days=days)
+                if self.sales._fresh_for(prev_since):
+                    prev_orders = [o for o in self.sales._orders_since(prev_since)
+                                   if o.get("date") and datetime.datetime.fromisoformat(o["date"]) < cur_since]
+                    ps = summarize(prev_orders, days)
+                    prev_summary = {"revenue": ps.get("revenue") or {}, "orders": ps.get("orders", 0),
+                                    "avg": ps.get("avg", 0), "refunds": ps.get("refunds", 0), "currency": ps.get("currency") or main}
+            except Exception:
+                prev_summary = None
+            return {"ready": True, "summary": summary, "prev": prev_summary, "partial": r["partial"],
                     "covered_from": r["covered_from"], "orders": [{**o, "blacklisted": o["buyer"] in bl} for o in orders],
                     "profit": self.business.profit(orders, main) if self.business.has_costs() else None,
                     "costs": self.business.settings(), "titles": titles[:500]}

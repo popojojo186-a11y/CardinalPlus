@@ -1,7 +1,9 @@
 /venv
 /venv2
+/.venv
 /__pycache__
 /.idea
+/.vscode
 /FunPayAPI/__pycache__
 /logs
 /storage
@@ -11,5 +13,10 @@
 /dist
 test.py
 *.zip
+*.log
+*.db
+*.sqlite
+*.bak
+*.tmp
 __pycache__/
 *.pyc

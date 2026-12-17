@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-design="aero" data-accent="blue">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -7,23 +7,39 @@
     <title>Cardinal+</title>
     <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
     <script>
-        // Тема и режим до отрисовки, чтобы не мигало
+        // Дизайн, акцент, тема, фон, шрифт и режим до отрисовки, чтобы не мигало
         (function () {
             var r = document.documentElement;
+            var ls = function (k, d) { try { return localStorage.getItem(k) || d; } catch (e) { return d; } };
+            var rawDesign = ls("cp_design", "aero");
+            if (rawDesign !== "aero" && rawDesign !== "aero-red" && rawDesign !== "classic") rawDesign = "aero";
+            r.dataset.design = rawDesign === "classic" ? "classic" : "aero";
+            r.dataset.accent = rawDesign === "aero-red" ? "cardinal" : "blue";
+
+            var prefTheme = ls("cp_theme", "auto");
             var dark = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches;
-            r.dataset.theme = dark ? "dark" : "light";
-            var mode = "auto";
-            try { mode = localStorage.getItem("cp_layout") || "auto"; } catch (e) {}
+            r.dataset.theme = prefTheme === "light" || prefTheme === "dark" ? prefTheme : (dark ? "dark" : "light");
+
+            var bg = ls("cp_bg", "waves");
+            if (!/^(waves|prisms|grid|plain)$/.test(bg)) bg = "waves";
+            r.dataset.bg = bg;
+
+            var font = ls("cp_font", rawDesign === "classic" ? "Inter" : "Nunito");
+            r.dataset.font = font;
+            r.style.setProperty("--font", '"' + font + '", "Nunito", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif');
+
+            var mode = ls("cp_layout", "auto");
             r.dataset.layout = mode === "auto" ? (innerWidth >= 900 ? "desktop" : "mobile") : mode;
         })();
     </script>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css?v=aero11">
 </head>
 <body>
+<div id="bg-stage" class="bg-stage" aria-hidden="true"></div>
 <div id="app" class="shell">
     <aside class="sidebar" id="sidebar"></aside>
     <div class="main">
@@ -33,6 +49,6 @@
     <nav class="tabbar" id="tabbar"></nav>
 </div>
 <div id="toast" class="toast"></div>
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=aero11"></script>
 </body>
 </html>
