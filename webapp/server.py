@@ -241,6 +241,10 @@ class WebApp:
         self._balance_lock = threading.Lock()
         self._balance_refreshed_at = time.time() if cardinal.balance is not None else 0.0
         self._balance_refreshing = False
+        self._afk_lock = threading.Lock()
+        self._afk_path = os.path.join("storage", "cache", "afk_state.json")
+        self._afk_replied: dict[int, float] = {}
+        self._afk = self._load_afk()
         self._install_pulse()
         self.business = Business()
         self.schedule = Schedule(self.lots, self.audit)
@@ -319,8 +323,11 @@ class WebApp:
             self._schedule_balance_refresh(min_age=15.0, delay=2.0)
 
         def on_message(_c, event, *_):
-            kind = str(getattr(getattr(getattr(event, "message", None), "type", None), "name", "") or "")
+            msg = getattr(event, "message", None)
+            kind = str(getattr(getattr(msg, "type", None), "name", "") or "")
             self.bump("chats", *(["reviews", "orders"] if "FEEDBACK" in kind else []))
+            if msg is not None and (not kind or kind == "NON_SYSTEM"):
+                self._maybe_afk_reply(msg)
 
         def on_chat(*_):
             self.bump("chats")
@@ -334,6 +341,84 @@ class WebApp:
             handlers = getattr(c, attr, None)
             if isinstance(handlers, list):
                 handlers.append(safe(fn))
+
+    # ---------- Режим «Отошёл / Отпуск» (AFK) ----------
+    DEFAULT_AFK_TEXT = "Здравствуйте, $username! Сейчас я ненадолго отошёл от компьютера. Вернусь $return_time и сразу отвечу на ваш вопрос!"
+
+    def _load_afk(self) -> dict:
+        base = {"active": False, "until": 0, "message": self.DEFAULT_AFK_TEXT, "cooldown": 15, "sent": 0}
+        try:
+            if os.path.isfile(self._afk_path):
+                with open(self._afk_path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    base.update({k: raw[k] for k in base if k in raw})
+        except Exception:
+            pass
+        return base
+
+    def _save_afk(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(self._afk_path), exist_ok=True)
+            with open(self._afk_path, "w", encoding="utf-8") as f:
+                json.dump(self._afk, f, ensure_ascii=False, indent=2)
+        except Exception:
+            logger.debug("AFK save error", exc_info=True)
+
+    def _afk_status(self) -> dict:
+        now = time.time()
+        with self._afk_lock:
+            if self._afk["active"] and self._afk["until"] and now >= self._afk["until"]:
+                self._afk["active"] = False
+                self._afk["until"] = 0
+                self._save_afk()
+            until = int(self._afk["until"] or 0)
+            rem = max(0, int(until - now)) if (self._afk["active"] and until) else 0
+            ret_label = f"в {datetime.datetime.fromtimestamp(until).strftime('%H:%M')}" if until else "в ближайшее время"
+            return {
+                "active": bool(self._afk["active"]),
+                "until": until,
+                "remaining_sec": rem,
+                "return_label": ret_label,
+                "message": str(self._afk.get("message") or self.DEFAULT_AFK_TEXT),
+                "cooldown": int(self._afk.get("cooldown") or 15),
+                "sent": int(self._afk.get("sent") or 0),
+            }
+
+    def _maybe_afk_reply(self, msg) -> None:
+        st = self._afk_status()
+        if not st["active"]:
+            return
+        crd = self.cardinal
+        my_id = getattr(getattr(crd, "account", None), "id", None)
+        author_id = getattr(msg, "author_id", None)
+        chat_id = getattr(msg, "chat_id", None)
+        if not chat_id or not author_id or author_id == my_id or author_id == 0:
+            return
+        now = time.time()
+        cd_sec = max(60, st["cooldown"] * 60)
+        with self._afk_lock:
+            last = self._afk_replied.get(int(chat_id), 0.0)
+            if now - last < cd_sec:
+                return
+            self._afk_replied[int(chat_id)] = now
+        author = str(getattr(msg, "author", None) or getattr(msg, "chat_name", None) or "покупатель")
+        text = st["message"].replace("$username", author).replace("$return_time", st["return_label"]).strip()
+        if not text:
+            return
+
+        def _send():
+            try:
+                ok = bool(crd.send_message(chat_id, text, getattr(msg, "chat_name", None)))
+                if ok:
+                    with self._afk_lock:
+                        self._afk["sent"] = int(self._afk.get("sent") or 0) + 1
+                        self._save_afk()
+                    logger.info(f"Mini App AFK: автоответ отправлен {author}")
+            except Exception:
+                logger.debug("AFK send error", exc_info=True)
+
+        threading.Thread(target=_send, daemon=True, name="webapp-afk-reply").start()
 
     # ---------- инфраструктура ----------
     def route(self, method: str, pattern: str):
@@ -519,6 +604,7 @@ class WebApp:
                 "plus_version": plus_version.VERSION,
                 "keep_alive": bool(__import__("webapp")._state.get("front")),
                 "uptime": int(time.time()) - crd.start_time,
+                "afk": self._afk_status(),
             }
 
         @self.route("GET", "/api/plus/update")
@@ -645,24 +731,80 @@ class WebApp:
                 raise ApiError("Не удалось обновить баланс, попробуйте позже.", 424)
             return dashboard(user, m, q, body)
 
+        def buyer_trust(name: str, buyer_orders: list, rev: dict | None, blacklisted: bool) -> dict:
+            """Оценка надёжности покупателя по истории заказов, отзывам и чёрному списку."""
+            closed = sum(1 for o in buyer_orders if o.get("status") == "closed")
+            paid = sum(1 for o in buyer_orders if o.get("status") == "paid")
+            refunds = sum(1 for o in buyer_orders if o.get("status") in ("refunded", "partially_refunded"))
+            total = len(buyer_orders)
+            rev_count = int((rev or {}).get("count") or 0)
+            bad_rev = int((rev or {}).get("bad") or 0)
+            avg_stars = round(float(rev["avg"]), 1) if rev and rev.get("avg") else None
+
+            reasons: list[str] = []
+            if blacklisted:
+                reasons.append("В чёрном списке")
+            if closed:
+                reasons.append(f"Успешных заказов: {closed}")
+            elif paid:
+                reasons.append(f"В работе: {paid}")
+            else:
+                reasons.append("Нет закрытых заказов")
+            if refunds:
+                reasons.append(f"Возвратов: {refunds}")
+            if bad_rev:
+                reasons.append(f"Плохих отзывов: {bad_rev}")
+            elif rev_count and avg_stars is not None:
+                reasons.append(f"Отзывы: ★ {avg_stars} ({rev_count})")
+
+            if blacklisted:
+                level, label, score = "danger", "В чёрном списке", 1
+            elif refunds >= 2 or (refunds >= 1 and closed == 0) or bad_rev >= 2:
+                level, label, score = "danger", "Высокий риск", 1
+            elif refunds == 1 or bad_rev == 1:
+                level, label, score = "warn", "Есть нюансы", 2
+            elif closed >= 5:
+                level, label, score = "vip", "Надёжный · VIP", 4
+            elif closed >= 2:
+                level, label, score = "good", "Проверенный", 4
+            elif closed == 1:
+                level, label, score = "ok", "1 успешный заказ", 3
+            else:
+                level, label, score = "new", "Новый покупатель", 2
+
+            return {
+                "level": level, "label": label, "score": score,
+                "closed": closed, "paid": paid, "refunds": refunds, "total": total,
+                "bad_reviews": bad_rev, "avg_stars": avg_stars, "reviews_count": rev_count,
+                "blacklisted": blacklisted, "reasons": reasons,
+            }
+
         @self.route("GET", "/api/orders")
         def orders(user, m, q, body):
             if q.get("refresh"):
                 self.cache.drop("orders")
             try:
-                items = self._load_orders()
+                all_items = self._load_orders()
             except Exception:
                 logger.debug("TRACEBACK", exc_info=True)
                 raise ApiError("Не удалось загрузить заказы с FunPay.", 424)
-            counts = {"": len(items)}
-            for o in items:
+            counts = {"": len(all_items)}
+            by_buyer: dict[str, list] = {}
+            for o in all_items:
                 counts[o["status"]] = counts.get(o["status"], 0) + 1
+                by_buyer.setdefault(o["buyer"], []).append(o)
             status = q.get("status")
-            if status:
-                items = [o for o in items if o["status"] == status]
+            items = [o for o in all_items if o["status"] == status] if status else all_items
             bl = set(crd.blacklist)
-            items = [{**o, "blacklisted": o["buyer"] in bl} for o in items]
-            return {"orders": items, "counts": counts}
+            revs = self.reviews.by_buyer()
+            trust_cache: dict[str, dict] = {}
+            out = []
+            for o in items:
+                bn = o["buyer"]
+                if bn not in trust_cache:
+                    trust_cache[bn] = buyer_trust(bn, by_buyer.get(bn, []), revs.get(bn), bn in bl)
+                out.append({**o, "blacklisted": bn in bl, "trust": trust_cache[bn]})
+            return {"orders": out, "counts": counts}
 
         # ---------- склад автовыдачи ----------
         def stock_call(fn, *args, **kwargs):
@@ -791,9 +933,12 @@ class WebApp:
         def chat_buyer(user, m, q, body):
             info = self.chats.info(int(m["chat_id"]))
             name = info["name"]
-            result = {"name": name, "blacklisted": bool(name and name in crd.blacklist),
+            is_bl = bool(name and name in crd.blacklist)
+            rev = self.reviews.by_buyer().get(name) if name else None
+            result = {"name": name, "blacklisted": is_bl,
                       "profile": f"https://funpay.com/users/{info['interlocutor_id']}/" if info["interlocutor_id"] else None,
-                      "orders": None, "count": 0, "sum": {}}
+                      "orders": None, "count": 0, "sum": {}, "reviews": rev,
+                      "trust": buyer_trust(name or "", [], rev, is_bl) if name else None}
             if not name:
                 return result
             try:
@@ -805,7 +950,8 @@ class WebApp:
             for o in orders:
                 if o["status"] not in ("refunded", "partially_refunded"):
                     total[o["currency"]] = round(total.get(o["currency"], 0) + self._money(o["price"]), 2)
-            result.update(orders=orders[:15], count=len(orders), sum=total)
+            result.update(orders=orders[:15], count=len(orders), sum=total,
+                          trust=buyer_trust(name, orders, rev, is_bl))
             return result
 
         # ---------- лоты ----------
@@ -1286,6 +1432,201 @@ class WebApp:
             if want_raw:
                 out["raw"] = "\n".join(f"[{e['ts']}][{e['src']}] {e['lvl']}: {e['msg']}" for e in reversed(sliced))
             return out
+
+        @self.route("GET", "/api/afk")
+        def afk_get(user, m, q, body):
+            return self._afk_status()
+
+        @self.route("POST", "/api/afk")
+        def afk_set(user, m, q, body):
+            active = bool(body.get("active"))
+            minutes = int(body.get("minutes") or 0)
+            msg_txt = str(body.get("message") or "").strip()[:1000]
+            cd = max(1, min(1440, int(body.get("cooldown") or 15)))
+            with self._afk_lock:
+                self._afk["active"] = active
+                if msg_txt:
+                    self._afk["message"] = msg_txt
+                self._afk["cooldown"] = cd
+                if active:
+                    self._afk["until"] = int(time.time() + minutes * 60) if minutes > 0 else 0
+                    self._afk["sent"] = 0
+                    self._afk_replied.clear()
+                else:
+                    self._afk["until"] = 0
+                self._save_afk()
+            st = self._afk_status()
+            ret = f" ({st['return_label']})" if st["until"] else ""
+            self.audit.log(user, "settings",
+                           f"Режим «Отошёл» {'включён' + ret if active else 'выключен'}")
+            return st
+
+        @self.route("GET", "/api/doctor")
+        def system_doctor(user, m, q, body):
+            """Диагностика системы: пинг FunPay/Telegram, туннель, CPU/RAM/диск, плагины, ошибки в логах."""
+            import platform
+            import shutil
+            import requests as _req
+            import webapp as _wa
+
+            def ping_url(url: str, proxies=None) -> dict:
+                t0 = time.perf_counter()
+                try:
+                    r = _req.head(url, timeout=4.0, allow_redirects=True, proxies=proxies,
+                                  headers={"User-Agent": "CardinalPlus-Doctor/1.0"})
+                    ms = int(round((time.perf_counter() - t0) * 1000))
+                    # 2xx/3xx/401/403/405 означают, что сервер ответил по сети
+                    ok = r.status_code < 500
+                    st = "ok" if ok and ms < 1200 else ("warn" if ok else "err")
+                    return {"ok": ok, "status": st, "ms": ms, "code": r.status_code}
+                except Exception as e:
+                    ms = int(round((time.perf_counter() - t0) * 1000))
+                    return {"ok": False, "status": "err", "ms": ms, "error": e.__class__.__name__}
+
+            fp_proxies = getattr(crd, "proxy", None) or None
+            tg_proxies = None
+            try:
+                tp = crd.MAIN_CFG.get("Telegram", "proxy", fallback="").strip()
+                if tp:
+                    tg_proxies = {"http": tp, "https": tp}
+            except Exception:
+                pass
+
+            pings: dict[str, dict] = {}
+            def _run_ping(k, u, pr):
+                pings[k] = ping_url(u, pr)
+            t1 = threading.Thread(target=_run_ping, args=("funpay", "https://funpay.com/", fp_proxies), daemon=True)
+            t2 = threading.Thread(target=_run_ping, args=("telegram", "https://api.telegram.org/", tg_proxies), daemon=True)
+            t1.start(); t2.start()
+            t1.join(timeout=4.5); t2.join(timeout=4.5)
+            fp_p = pings.get("funpay") or {"ok": False, "status": "err", "ms": 0, "error": "Timeout"}
+            tg_p = pings.get("telegram") or {"ok": False, "status": "err", "ms": 0, "error": "Timeout"}
+
+            # Ресурсы: CPU, RAM, Диск
+            cpu_pct = None
+            ram_pct = None
+            ram_used_gb = ram_total_gb = proc_mb = None
+            try:
+                import psutil
+                cpu_pct = round(psutil.cpu_percent(interval=0.05), 1)
+                vm = psutil.virtual_memory()
+                ram_pct = round(vm.percent, 1)
+                ram_used_gb = round((vm.total - vm.available) / (1024 ** 3), 1)
+                ram_total_gb = round(vm.total / (1024 ** 3), 1)
+                proc_mb = round(psutil.Process(os.getpid()).memory_info().rss / (1024 ** 2), 1)
+            except Exception:
+                pass
+
+            disk_free_gb = disk_total_gb = disk_pct = None
+            try:
+                du = shutil.disk_usage(".")
+                disk_free_gb = round(du.free / (1024 ** 3), 1)
+                disk_total_gb = round(du.total / (1024 ** 3), 1)
+                disk_pct = round((du.used / du.total) * 100, 1) if du.total else 0.0
+            except Exception:
+                pass
+
+            # Туннель Cloudflare
+            pub_url = _wa.get_public_url() or ""
+            is_cf = "trycloudflare.com" in pub_url or bool(_wa._state.get("tunnel"))
+            if pub_url:
+                tun_st, tun_val, tun_hint = "ok", ("Cloudflare активен" if is_cf else "Свой домен"), "Mini App доступно снаружи"
+            else:
+                tun_st, tun_val, tun_hint = "warn", "Локальный режим", "Публичная ссылка ещё не получена или отключена"
+
+            # Плагины и ошибки в хвосте лога
+            pl_total = len(crd.plugins)
+            pl_enabled = sum(1 for p in crd.plugins.values() if p.enabled)
+            pl_warn = 0
+            for u, p in crd.plugins.items():
+                try:
+                    if self._plugin_entry(u, p).get("warnings"):
+                        pl_warn += 1
+                except Exception:
+                    pass
+
+            log_size = 0
+            log_errors = 0
+            log_path = os.path.join("logs", "log.log")
+            if os.path.isfile(log_path):
+                try:
+                    log_size = os.path.getsize(log_path)
+                    with open(log_path, "rb") as f:
+                        if log_size > 128 * 1024:
+                            f.seek(log_size - 128 * 1024)
+                            f.readline()
+                        tail_txt = f.read().decode("utf-8", errors="replace")
+                    log_errors = len(re.findall(r"\]>\s*[EC]:\s", tail_txt))
+                except OSError:
+                    pass
+
+            old_mode = bool(getattr(crd, "old_mode_enabled", False))
+            acc_ok = bool(crd.account and getattr(crd.account, "username", None))
+            uptime_sec = max(0, int(time.time()) - int(getattr(crd, "start_time", time.time())))
+
+            checks = [
+                {
+                    "id": "funpay", "title": "Связь с FunPay", "status": fp_p["status"],
+                    "value": f"{fp_p['ms']} мс" if fp_p["ok"] else (fp_p.get("error") or f"HTTP {fp_p.get('code', '?')}"),
+                    "hint": ("Прокси активен" if fp_proxies else "Прямое подключение") + ("" if acc_ok else " · аккаунт не авторизован"),
+                },
+                {
+                    "id": "telegram", "title": "Telegram Bot API", "status": tg_p["status"],
+                    "value": f"{tg_p['ms']} мс" if tg_p["ok"] else (tg_p.get("error") or f"HTTP {tg_p.get('code', '?')}"),
+                    "hint": "Прокси для Telegram активен" if tg_proxies else "Прямое подключение",
+                },
+                {"id": "tunnel", "title": "Туннель Mini App", "status": tun_st, "value": tun_val, "hint": tun_hint},
+                {
+                    "id": "plugins", "title": "Плагины",
+                    "status": "warn" if pl_warn else "ok",
+                    "value": f"{pl_enabled} из {pl_total} вкл.",
+                    "hint": f"Есть замечания у {pl_warn} плагинов" if pl_warn else "Конфликтов и ошибок не найдено",
+                },
+                {
+                    "id": "chats", "title": "Режим получения чатов",
+                    "status": "warn" if old_mode else "ok",
+                    "value": "Старый режим" if old_mode else "Новый режим",
+                    "hint": "Рекомендуется выключить старый режим в Настройках → Система" if old_mode else "Оптимально для плагинов и быстрых чатов",
+                },
+                {
+                    "id": "logs", "title": "Ошибки в логах (хвост)",
+                    "status": "warn" if log_errors >= 10 else "ok",
+                    "value": f"{log_errors} ошибок",
+                    "hint": f"Размер logs/log.log: {round(log_size / 1024 / 1024, 2) if log_size >= 1048576 else max(1, round(log_size / 1024))} {'МБ' if log_size >= 1048576 else 'КБ'}",
+                },
+            ]
+            if not acc_ok:
+                checks[0]["status"] = "err"
+
+            overall = "err" if any(c["status"] == "err" for c in checks) else ("warn" if any(c["status"] == "warn" for c in checks) else "ok")
+            ok_cnt = sum(1 for c in checks if c["status"] == "ok")
+            py_ver = platform.python_version()
+            os_name = f"{platform.system()} {platform.release()}".strip()
+
+            report_lines = [
+                f"Cardinal Plus {plus_version.VERSION} (FunPay Cardinal {crd.VERSION})",
+                f"OS: {os_name} | Python: {py_ver} | Uptime: {uptime_sec // 3600}ч {(uptime_sec % 3600) // 60}м",
+                f"Resources: CPU {cpu_pct if cpu_pct is not None else '—'}% | RAM {ram_used_gb}/{ram_total_gb} GB (Cardinal {proc_mb} MB) | Disk free {disk_free_gb} GB",
+                "Checks:",
+                *[f"  - [{c['status'].upper()}] {c['title']}: {c['value']} ({c['hint']})" for c in checks],
+            ]
+            return {
+                "status": overall,
+                "ok_count": ok_cnt,
+                "total_checks": len(checks),
+                "version": crd.VERSION,
+                "plus_version": plus_version.VERSION,
+                "python": py_ver,
+                "os": os_name,
+                "uptime": uptime_sec,
+                "resources": {
+                    "cpu": cpu_pct,
+                    "ram_pct": ram_pct, "ram_used_gb": ram_used_gb, "ram_total_gb": ram_total_gb, "proc_mb": proc_mb,
+                    "disk_pct": disk_pct, "disk_free_gb": disk_free_gb, "disk_total_gb": disk_total_gb,
+                },
+                "checks": checks,
+                "report": "\n".join(report_lines),
+            }
 
         @self.route("GET", "/api/plugins")
         def plugins(user, m, q, body):

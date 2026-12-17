@@ -582,7 +582,7 @@
                 ${TABS.map(([id, , label, , ic]) => `<button class="nav-btn ${id === currentTab ? "active" : ""}" data-tab="${id}">${icon(ic)}<span class="lbl">${label}</span>${id === "orders" && !isAero() ? `<span class="cnt" id="nav-paid">${state.paid || ""}</span>` : ""}${id === "chats" ? `<span class="cnt brand" id="nav-chats">${chatState.unread || ""}</span>` : ""}${id === "stock" ? `<span class="cnt" id="nav-stock"></span>` : ""}</button>`).join("")}
             </div>
             <div class="spacer"></div>
-            <div class="side-card"><div class="t"><span class="pulse"></span>Cardinal работает</div><span id="side-up">${state.uptime ? `${uptime(state.uptime)} · v${esc(state.version)}` : "Загрузка…"}</span></div>
+            <button type="button" class="side-card clickable" id="side-doc" title="Открыть диагностику системы (System Doctor)"><div class="t"><span class="pulse"></span>Cardinal работает</div><span id="side-up">${state.uptime ? `${uptime(state.uptime)} · v${esc(state.version)}` : "Загрузка…"}</span></button>
             <button class="nav-btn" id="nav-logs">${icon("file")}<span class="lbl">Живые логи</span></button>
             ${inTelegram ? `<button class="nav-btn" id="nav-browser">${icon("monitor")}<span class="lbl">Открыть в браузере</span></button>` : ""}
             <button class="nav-btn" id="nav-mobile">${icon("phone")}<span class="lbl">Мобильный вид</span></button>
@@ -592,6 +592,8 @@
         $("topbar").innerHTML = `
             <label class="search top-search">${icon("search")}<input id="top-q" type="search" placeholder="Поиск заказов или Ctrl+K для быстрого перехода…" autocomplete="off" value="${esc(ordersQuery)}"><button type="button" class="kbd-hint" id="top-cmdk" title="Быстрый поиск по всему приложению (Ctrl+K)">Ctrl K</button></label>
             <div class="grow"></div>
+            <button type="button" class="afk-pill ${state.afk && state.afk.active ? "on" : ""}" id="top-afk" title="Режим «Отошёл / Отпуск»">${icon("pause")}<span id="top-afk-txt">${afkPillText()}</span></button>
+            <button type="button" class="icon-btn rem-top-btn" id="top-rem" title="Напоминания по чатам и заказам">${icon("clock")}<span class="rem-dot" id="top-rem-cnt" hidden></span></button>
             <span class="online"><span class="pulse"></span>Онлайн</span>
             <button class="icon-btn" id="top-refresh" title="Обновить">${icon("refresh")}</button>
             <button class="me" id="top-me" title="${esc(acc.username || "")} — профиль на FunPay">${avatarInner(acc, 2)}</button>`;
@@ -603,8 +605,15 @@
         });
         const cmdBtn = $("top-cmdk");
         if (cmdBtn) cmdBtn.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openCommandPalette(); });
+        const afkBtn = $("top-afk");
+        if (afkBtn) afkBtn.addEventListener("click", () => { haptic("light"); openAfkSheet(); });
+        const remBtn = $("top-rem");
+        if (remBtn) remBtn.addEventListener("click", () => { haptic("light"); openRemindersListSheet(); });
+        updateRemindersBadge();
         $("top-refresh").addEventListener("click", () => render(true));
         updateStockBadge();
+        const sdoc = $("side-doc");
+        if (sdoc) sdoc.addEventListener("click", () => { haptic("light"); openDoctorSheet(); });
         const nlogs = $("nav-logs");
         if (nlogs) nlogs.addEventListener("click", () => { haptic("light"); push({ type: "logs" }); });
         $("nav-mobile").addEventListener("click", () => setMode("mobile"));
@@ -621,6 +630,8 @@
         if (up && state.uptime) up.textContent = `${uptime(state.uptime)} · v${state.version}`;
         const me = document.querySelector(".topbar .me");
         if (me && state.account) me.innerHTML = avatarInner(state.account, 2);
+        syncAfkPill();
+        updateRemindersBadge();
     }
 
     document.addEventListener("click", (e) => {
@@ -856,12 +867,72 @@
     // ---------- заказы: общие ----------
     const STATUS = { paid: "Оплачен", closed: "Закрыт", refunded: "Возврат", partially_refunded: "Частичный возврат", unpaid: "Не оплачен" };
     const statusBadge = (s) => `<span class="badge ${esc(s)}">${STATUS[s] || esc(s)}</span>`;
+
+    // ---------- Индикатор надёжности покупателя ----------
+    function computeBuyerTrust(src) {
+        if (!src) return null;
+        if (src.trust && src.trust.level && src.trust.blacklisted === !!src.blacklisted) return src.trust;
+        const closed = Number(src.closed ?? Math.max(0, (src.orders || src.count || 0) - (src.refunds || 0)));
+        const refunds = Number(src.refunds || 0);
+        const rev = src.reviews || null;
+        const badRev = Number(src.bad_reviews ?? (rev ? rev.bad : 0) ?? 0);
+        const revCount = Number(src.reviews_count ?? (rev ? rev.count : 0) ?? 0);
+        const avgStars = src.avg_stars ?? (rev && rev.avg ? Math.round(rev.avg * 10) / 10 : null);
+        const blacklisted = !!src.blacklisted;
+        const reasons = [];
+        if (blacklisted) reasons.push("В чёрном списке");
+        if (closed) reasons.push(`Успешных заказов: ${closed}`);
+        else reasons.push("Нет закрытых заказов");
+        if (refunds) reasons.push(`Возвратов: ${refunds}`);
+        if (badRev) reasons.push(`Плохих отзывов: ${badRev}`);
+        else if (revCount && avgStars != null) reasons.push(`Отзывы: ★ ${avgStars} (${revCount})`);
+        let level = "new", label = "Новый покупатель", score = 2;
+        if (blacklisted) { level = "danger"; label = "В чёрном списке"; score = 1; }
+        else if (refunds >= 2 || (refunds >= 1 && closed === 0) || badRev >= 2) { level = "danger"; label = "Высокий риск"; score = 1; }
+        else if (refunds === 1 || badRev === 1) { level = "warn"; label = "Есть нюансы"; score = 2; }
+        else if (closed >= 5) { level = "vip"; label = "Надёжный · VIP"; score = 4; }
+        else if (closed >= 2) { level = "good"; label = "Проверенный"; score = 4; }
+        else if (closed === 1) { level = "ok"; label = "1 успешный заказ"; score = 3; }
+        return { level, label, score, closed, refunds, bad_reviews: badRev, avg_stars: avgStars, reviews_count: revCount, blacklisted, reasons };
+    }
+    const TRUST_META = {
+        vip: { ic: "star", short: "VIP" },
+        good: { ic: "shield", short: "Проверенный" },
+        ok: { ic: "check", short: "1 заказ" },
+        new: { ic: "sparkle", short: "Новый" },
+        warn: { ic: "alert", short: "Нюансы" },
+        danger: { ic: "ban", short: "Риск" },
+    };
+    function trustPillHtml(t, showAll = false) {
+        if (!t || !t.level) return "";
+        if (!showAll && (t.level === "ok" || t.level === "new")) return "";
+        const m = TRUST_META[t.level] || TRUST_META.new;
+        const txt = t.blacklisted ? "В ЧС" : (showAll ? t.label : m.short);
+        const tip = (t.reasons || []).join(" · ");
+        return `<span class="trust-pill lvl-${esc(t.level)}" title="${esc(tip)}">${icon(m.ic)}<span>${esc(txt)}</span></span>`;
+    }
+    function trustCardHtml(t) {
+        if (!t || !t.level) return "";
+        const m = TRUST_META[t.level] || TRUST_META.new;
+        const score = Math.max(1, Math.min(4, Number(t.score || 2)));
+        const bars = [1, 2, 3, 4].map((i) => `<i class="${i <= score ? "on" : ""}"></i>`).join("");
+        const chips = (t.reasons || []).map((r) => `<span class="tc-chip">${esc(r)}</span>`).join("");
+        return `<div class="trust-card lvl-${esc(t.level)}">
+            <div class="tc-top">
+                <span class="tc-ic">${icon(m.ic)}</span>
+                <div class="tc-h"><div class="tc-t">${esc(t.label)}</div><div class="tc-sub">Надёжность по истории магазина</div></div>
+                <div class="tc-meter" aria-label="Уровень ${score} из 4">${bars}</div>
+            </div>
+            ${chips ? `<div class="tc-chips">${chips}</div>` : ""}
+        </div>`;
+    }
+
     const orderRow = (o) => `
         <button class="item clickable" data-order="${esc(o.id)}">
             ${buyerAvatar(o.buyer)}
             <div class="body">
                 <div class="t"><span class="txt">${esc(o.description || o.subcategory || "Заказ")}</span></div>
-                <div class="s">${esc(o.buyer)}${o.blacklisted ? ` · <span style="color:var(--red);font-weight:600">в ЧС</span>` : ""} · ${esc(shortTime(o.date))}</div>
+                <div class="s">${esc(o.buyer)} ${trustPillHtml(o.trust)} · ${esc(shortTime(o.date))}</div>
             </div>
             <div class="right"><div class="price tnum">${money(o.price, o.currency)}</div>${statusBadge(o.status)}</div>
         </button>`;
@@ -871,7 +942,7 @@
             <tbody>${items.map((o) => `
                 <tr data-order="${esc(o.id)}" class="${o.id === selId ? "sel" : ""}">
                     <td><div class="desc">${esc(o.description || o.subcategory || "Заказ")}</div><div class="id">#${esc(o.id)}</div></td>
-                    <td><div class="who">${buyerAvatar(o.buyer)}<span>${esc(o.buyer)}</span>${o.blacklisted ? `<span class="badge refunded plain" title="В чёрном списке">ЧС</span>` : ""}</div></td>
+                    <td><div class="who">${buyerAvatar(o.buyer)}<span>${esc(o.buyer)}</span>${trustPillHtml(o.trust)}</div></td>
                     <td class="muted">${esc(shortTime(o.date))}</td>
                     <td>${statusBadge(o.status)}</td>
                     <td class="num price tnum">${money(o.price, o.currency)}${isAero() ? `<span class="row-chev">${icon("chevron")}</span>` : ""}</td>
@@ -881,10 +952,20 @@
     const orderActions = (o) => `
         <button class="btn" data-act="order">${icon("external")}Открыть заказ на FunPay</button>
         <button class="btn secondary" data-act="chat">${icon("chat")}Чат с покупателем</button>
+        <button class="btn secondary" data-act="remind">${icon("clock")}Напомнить по заказу</button>
         <button class="btn secondary" data-act="ban" style="color:${o.blacklisted ? "var(--text)" : "var(--red)"}">${banLabel(o)}</button>`;
     function bindOrderActions(scope, o, onBanChange) {
         scope.querySelector('[data-act="order"]').onclick = () => openLink(`https://funpay.com/orders/${o.id}/`);
         scope.querySelector('[data-act="chat"]').onclick = () => openLink(`https://funpay.com/chat/?node=${encodeURIComponent(o.chat_id)}`);
+        const rem = scope.querySelector('[data-act="remind"]');
+        if (rem) rem.onclick = () => openReminderSheet({
+            kind: "order",
+            orderId: o.id,
+            chatId: o.chat_id,
+            chatName: o.buyer,
+            title: `Заказ #${o.id} · ${o.buyer}`,
+            defaultNote: `Проверить заказ #${o.id} (${o.buyer})`,
+        });
         const ban = scope.querySelector('[data-act="ban"]');
         ban.onclick = async () => {
             const adding = !o.blacklisted;
@@ -904,12 +985,14 @@
         };
     }
     function orderDetailHtml(o) {
+        const trust = computeBuyerTrust(o);
         return `
             <div class="head">
                 ${buyerAvatar(o.buyer)}
                 <div style="flex:1;min-width:0"><div class="title tnum">${money(o.price, o.currency)}</div><div class="sub">Заказ #${esc(o.id)}</div></div>
                 ${statusBadge(o.status)}
             </div>
+            ${trustCardHtml(trust)}
             <div class="descr">${esc(o.description || "Без описания")}</div>
             <div class="kv-row"><span class="k">Покупатель</span><span class="v">${esc(o.buyer)}</span></div>
             <div class="kv-row"><span class="k">Категория</span><span class="v">${esc(o.subcategory || "—")}</span></div>
@@ -945,7 +1028,7 @@
         state.paid = d.orders.paid;
         if (d.stock) { state.stock = d.stock; updateStockBadge(); }
         state.lastDash = new Date();
-        try { const me = await api("/api/me"); state.version = me.version; state.keepAlive = !!me.keep_alive; } catch (e) {}
+        try { const me = await api("/api/me"); state.version = me.version; state.keepAlive = !!me.keep_alive; if (me.afk) state.afk = me.afk; } catch (e) {}
         updateChrome();
         return d;
     }
@@ -2560,6 +2643,9 @@
             { group: "Разделы", title: "Покупатели", sub: "База клиентов и заметки", ic: "users", tint: "blue", kw: "покупатели клиенты buyers", run: () => isDesktop() ? setTab("buyers") : push({ type: "buyers" }) },
             { group: "Разделы", title: "Плагины", sub: "Управление и установка .py", ic: "puzzle", tint: "violet", kw: "плагины plugins", run: () => setTab("plugins") },
             { group: "Разделы", title: "Настройки", sub: "Автоматизация, уведомления, персонализация", ic: "sliders", tint: "gray", kw: "настройки settings", run: () => setTab("settings") },
+            { group: "Инструменты", title: "Режим «Отошёл / Отпуск» (AFK)", sub: state.afk && state.afk.active ? `Активен (${state.afk.return_label})` : "Временный автоответ на время отсутствия", ic: "pause", tint: "amber", kw: "отошёл отпуск afk пауза автоответ", run: () => openAfkSheet() },
+            { group: "Инструменты", title: "Напоминания по чатам и заказам", sub: `Активных: ${loadReminders().filter((r) => !r.done).length}`, ic: "clock", tint: "blue", kw: "напоминания таймер будильник reminders", run: () => openRemindersListSheet() },
+            { group: "Инструменты", title: "Здоровье системы (System Doctor)", sub: "Пинг FunPay / Telegram, туннель, CPU и RAM", ic: "shield", tint: "green", kw: "здоровье диагностика пинг cpu ram doctor system", run: () => openDoctorSheet() },
             { group: "Инструменты", title: "Живые логи Cardinal", sub: "Поток логов с фильтром ошибок и поиском", ic: "file", tint: "red", kw: "логи консоль ошибки logs debug", run: () => push({ type: "logs" }) },
             { group: "Инструменты", title: "Журнал действий", sub: "История изменений в приложении", ic: "history", tint: "gray", kw: "журнал аудит audit", run: () => push({ type: "audit" }) },
             { group: "Инструменты", title: "Чёрный список", sub: "Заблокированные покупатели", ic: "ban", tint: "red", kw: "чс чёрный список blacklist", run: () => push({ type: "blacklist" }) },
@@ -3086,16 +3172,38 @@
                 ${inTelegram ? "" : `<button class="icon-btn" id="cm-back" aria-label="Назад">${icon("chevron", "flip")}</button>`}
                 ${chatAva(screen)}
                 <div class="body"><div class="t">${esc(screen.name || "Чат")}</div><div class="s" id="cm-sub">Переписка на FunPay</div></div>
+                <button class="icon-btn" id="cm-rem" title="Поставить напоминание" aria-label="Напомнить">${icon("clock")}</button>
                 <button class="icon-btn" id="cm-open" title="Открыть на FunPay" aria-label="Открыть на FunPay">${icon("external")}</button>
             </div>
             <div class="chat-scroll">${sk(44, 8, 16)}${sk(44, 8, 16)}${sk(44, 8, 16)}</div>
             ${composerHtml()}
         </div>`);
         const b = $("cm-back"); if (b) b.addEventListener("click", back);
+        $("cm-rem").addEventListener("click", () => openReminderSheet({
+            kind: "chat", chatId: screen.id, chatName: screen.name || "Покупатель",
+            title: `Чат: ${screen.name || "Покупатель"}`,
+            defaultNote: `Проверить чат с ${screen.name || "покупателем"}`,
+        }));
         $("cm-open").addEventListener("click", () => openLink(`https://funpay.com/chat/?node=${screen.id}`));
         mountConversation($view.querySelector(".chat-m"), screen, alive, (info) => {
             const s = $("cm-sub"); if (s && info.blacklisted) s.textContent = "В чёрном списке";
         });
+        api(`/api/chats/${screen.id}/buyer`).then((b) => {
+            if (!alive() || !b || !b.trust) return;
+            const s = $("cm-sub");
+            if (!s) return;
+            s.innerHTML = `<button type="button" class="cm-trust-btn" id="cm-trust-btn">${trustPillHtml(b.trust, true)}</button>`;
+            const tb = $("cm-trust-btn");
+            if (tb) tb.addEventListener("click", () => {
+                haptic("light");
+                const sums = Object.entries(b.sum || {}).map(([cur, v]) => money(v, cur)).join(" · ") || "—";
+                openSheet(`<div class="detail">
+                    <div class="head">${chatAva(screen)}<div style="flex:1;min-width:0"><div class="title">${esc(b.name || screen.name)}</div><div class="sub">Заказов: ${b.count || 0} · ${esc(sums)}</div></div></div>
+                    ${trustCardHtml(b.trust)}
+                    ${b.orders && b.orders.length ? `<div class="list" style="margin-top:10px">${b.orders.slice(0, 6).map((o) => `<div class="item"><div class="body"><div class="t">#${esc(o.id)}</div><div class="s">${esc(o.description || "")}</div></div><div class="right"><div class="price tnum">${money(o.price, o.currency)}</div>${statusBadge(o.status)}</div></div>`).join("")}</div>` : `<div class="empty-sm">Заказов от этого покупателя пока нет</div>`}
+                </div>`);
+            });
+        }).catch(() => {});
     }
 
     // ----- Панель: список | переписка | покупатель -----
@@ -3239,15 +3347,18 @@
         if (!alive()) return;
         const sums = Object.entries(b.sum || {}).map(([cur, v]) => money(v, cur)).join(" · ") || "—";
         const draw = () => {
+            const tr = computeBuyerTrust(b);
             side.innerHTML = `
                 <div class="panel buyer-card">
                     <div class="bc-top">${chatAva(c)}<div class="body"><div class="t">${esc(b.name || c.name)}</div>
                         <div class="s">${b.blacklisted ? `<span class="badge refunded plain">В чёрном списке</span>` : "Покупатель"}</div></div></div>
+                    ${trustCardHtml(tr)}
                     <div class="bc-stats">
                         <div><div class="v tnum">${b.orders === null ? "—" : b.count}</div><div class="l">${plural(b.count, "заказ", "заказа", "заказов")}</div></div>
                         <div><div class="v tnum">${b.orders === null ? "—" : esc(sums)}</div><div class="l">потратил</div></div>
                     </div>
                     ${b.profile ? `<button class="btn secondary" data-link="${esc(b.profile)}">${icon("external")}<span>Профиль на FunPay</span></button>` : ""}
+                    <button class="btn secondary" id="bc-rem">${icon("clock")}<span>Напомнить по чату</span></button>
                     <button class="btn ${b.blacklisted ? "secondary" : "danger"}" id="bc-bl">${icon(b.blacklisted ? "check" : "userx")}<span>${b.blacklisted ? "Убрать из чёрного списка" : "В чёрный список"}</span></button>
                 </div>
                 ${sectionHead("Заказы покупателя")}
@@ -3258,6 +3369,12 @@
                             <div class="right"><div class="price tnum">${money(o.price, o.currency)}</div>${statusBadge(o.status)}</div>
                         </div>`).join("")}</div>`
                     : `<div class="empty-sm">Этот покупатель ещё ничего не покупал у вас</div>`}`;
+            const bcRem = $("bc-rem");
+            if (bcRem) bcRem.addEventListener("click", () => openReminderSheet({
+                kind: "chat", chatId: c.id, chatName: b.name || c.name,
+                title: `Чат: ${b.name || c.name}`,
+                defaultNote: `Написать / проверить чат с ${b.name || c.name}`,
+            }));
             $("bc-bl").addEventListener("click", async () => {
                 const name = b.name || c.name;
                 if (!b.blacklisted && !(await confirmDialog(`Добавить ${name} в чёрный список? Cardinal перестанет выдавать ему товар и отвечать по правилам чёрного списка.`))) return;
@@ -3977,6 +4094,7 @@
                 </div>
                 <div class="chart st-chart" id="st-days"></div>
             </div>
+            ${salesHeatmapHtml(s.by_day || [], main)}
             <div class="st-grid">
                 <div class="panel"><div class="panel-h"><div class="ic tint-violet">${icon("clock")}</div>
                     <div><div class="t">Когда покупают</div><div class="s">${s.orders ? `чаще всего с ${peak}:00 до ${peak + 1}:00` : "заказов пока нет"}</div></div></div>
@@ -4021,18 +4139,21 @@
             });
         };
         drawMainChart();
+        bindSalesHeatmap();
 
         $view.querySelectorAll("[data-sm]").forEach((b) => b.addEventListener("click", () => {
             if (statsMetric === b.dataset.sm) return;
             statsMetric = b.dataset.sm; haptic("light");
             $view.querySelectorAll("[data-sm]").forEach((x) => x.classList.toggle("active", x === b));
             drawMainChart();
+        bindSalesHeatmap();
         }));
         $view.querySelectorAll("[data-sg]").forEach((b) => b.addEventListener("click", () => {
             if (statsGroup === b.dataset.sg) return;
             statsGroup = b.dataset.sg; haptic("light");
             $view.querySelectorAll("[data-sg]").forEach((x) => x.classList.toggle("active", x === b));
             drawMainChart();
+        bindSalesHeatmap();
         }));
 
         const totalRevMain = Math.max(1, (s.revenue && s.revenue[main]) || 0);
@@ -4392,7 +4513,7 @@
             ["appearance", "Внешний вид", "monitor"],
         ];
 
-        paint(`${pageHead("Настройки", "Изменения применяются сразу", `<div style="display:flex;gap:8px;align-items:center"><button type="button" class="btn-sm" id="set-top-logs">${icon("file")}<span>Логи</span></button><button type="button" class="btn-sm" id="set-top-sfx">${icon("bell")}<span>Звуки</span></button></div>`)}
+        paint(`${pageHead("Настройки", "Изменения применяются сразу", `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button type="button" class="btn-sm ${state.afk && state.afk.active ? "primary" : ""}" id="set-top-afk">${icon("pause")}<span>${state.afk && state.afk.active ? "Отошёл · вкл" : "Отошёл"}</span></button><button type="button" class="btn-sm" id="set-top-doc">${icon("shield")}<span>Диагностика</span></button><button type="button" class="btn-sm" id="set-top-logs">${icon("file")}<span>Логи</span></button><button type="button" class="btn-sm" id="set-top-sfx">${icon("bell")}<span>Звуки</span></button></div>`)}
             <div class="set-top">
                 <label class="search">${icon("search")}<input id="set-q" type="search" placeholder="Найти настройку: автовыдача, тикет, тихие часы, логи, звуки…" value="${esc(settingsQuery)}" autocomplete="off"></label>
             </div>
@@ -4403,6 +4524,10 @@
 
         const navEl = $("set-nav");
         const contentEl = $("set-content");
+        const topAfk = $("set-top-afk");
+        if (topAfk) topAfk.addEventListener("click", () => { haptic("light"); openAfkSheet(); });
+        const topDoc = $("set-top-doc");
+        if (topDoc) topDoc.addEventListener("click", () => { haptic("light"); openDoctorSheet(); });
         const topLogs = $("set-top-logs");
         if (topLogs) topLogs.addEventListener("click", () => { haptic("light"); push({ type: "logs" }); });
         const topSfx = $("set-top-sfx");
@@ -4484,6 +4609,10 @@
                 },
             ],
             plus: [
+                {
+                    kw: "здоровье системы диагностика пинг funpay telegram cpu ram doctor",
+                    html: `<button class="item clickable" id="open-doctor"><div class="ic tint-green">${icon("shield")}</div><div class="body"><div class="t">Здоровье системы</div><div class="s">Пинг FunPay и Telegram, туннель, CPU и память</div></div><div class="chev">${icon("chevron")}</div></button>`,
+                },
                 {
                     kw: "обновление версия github скачать cardinal plus",
                     html: `<button class="item clickable" id="open-update"><div class="ic tint-brand">${icon("refresh")}</div><div class="body"><div class="t">Обновление</div><div class="s" id="upd-sub">${updText()}</div></div><div class="chev">${icon("chevron")}</div></button>`,
@@ -4688,6 +4817,7 @@
 
             const onNotif = $("open-notif"); if (onNotif) onNotif.addEventListener("click", openNotifications);
             const onAlerts = $("open-alerts"); if (onAlerts) onAlerts.addEventListener("click", () => openAlertSettings(() => { const s = $("al-sub"); if (s) s.textContent = alertSub(); }));
+            const onDoc = $("open-doctor"); if (onDoc) onDoc.addEventListener("click", () => { haptic("light"); openDoctorSheet(); });
             const onUpd = $("open-update"); if (onUpd) onUpd.addEventListener("click", updateSheet);
             const onRes = $("open-restart"); if (onRes) onRes.addEventListener("click", restartSheet);
             const onBak = $("open-backup"); if (onBak) onBak.addEventListener("click", backupSheet);
@@ -5137,7 +5267,7 @@
             const shown = list.slice(0, 100 * buyersMore);
             const spent = (b) => Object.entries(b.spent).map(([c, v]) => money(v, c)).join(" · ") || "—";
             $("by-table").innerHTML = list.length ? `<div class="table-wrap"><table class="table by-table"><thead><tr><th>Покупатель</th><th class="num">Заказов</th><th class="num">Потратил</th><th class="num">Возвраты</th><th>Отзывы</th><th class="num">Первый</th><th class="num">Последний</th><th>Чаще покупает</th></tr></thead><tbody>
-                ${shown.map((b, i) => `<tr data-bi="${all.indexOf(b)}"><td><div class="who">${buyerAvatar(b.name)}<span class="desc">${esc(b.name)}</span>${b.blacklisted ? `<span class="badge refunded plain">ЧС</span>` : ""}${b.repeat ? `<span class="badge closed plain">постоянный</span>` : ""}</div></td>
+                ${shown.map((b, i) => `<tr data-bi="${all.indexOf(b)}"><td><div class="who">${buyerAvatar(b.name)}<span class="desc">${esc(b.name)}</span>${trustPillHtml(computeBuyerTrust(b))}</div></td>
                     <td class="num tnum">${b.orders}</td><td class="num tnum">${spent(b)}</td><td class="num ${b.refunds ? "red-t" : "muted"}">${b.refunds || "—"}</td>
                     <td>${b.reviews ? `${starsHtml(Math.round(b.reviews.avg), "sm")} <span class="muted">${b.reviews.count}</span>` : `<span class="muted">—</span>`}</td>
                     <td class="num muted">${b.first ? new Date(b.first).toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "2-digit" }) : ""}</td>
@@ -5175,6 +5305,7 @@
         const spent = Object.entries(b.spent).map(([c, v]) => money(v, c)).join(" · ") || "—";
         const sh = openSheet(`<div class="detail">
             <div class="head">${buyerAvatar(b.name)}<div style="flex:1;min-width:0"><div class="title">${esc(b.name)}</div><div class="sub">${b.blacklisted ? "В чёрном списке" : b.repeat ? "Постоянный покупатель" : "Покупатель"}</div></div></div>
+            ${trustCardHtml(computeBuyerTrust(b))}
             <div class="list">
                 <div class="kv-row"><span class="k">Заказов</span><span class="v tnum">${b.orders}${b.refunds ? ` · возвратов ${b.refunds}` : ""}</span></div>
                 <div class="kv-row"><span class="k">Потратил</span><span class="v tnum">${spent}</span></div>
@@ -5478,6 +5609,473 @@
         $view.querySelectorAll("[data-ak]").forEach((b) => b.addEventListener("click", () => { auditKind = b.dataset.ak; screen.keep = true; renderAudit(screen, alive); }));
         let qt;
         $("au-q").addEventListener("input", (e) => { clearTimeout(qt); qt = setTimeout(() => { auditQ = e.target.value; screen.keep = true; renderAudit(screen, alive).then(() => { const i = $("au-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 350); });
+    }
+
+    // ---------- Тепловая карта продаж (как на GitHub) ----------
+    function salesHeatmapHtml(byDay, main) {
+        if (!byDay || byDay.length < 7) return "";
+        const map = new Map();
+        const vals = [];
+        for (const x of byDay) {
+            const rev = (x.sum && x.sum[main]) || 0;
+            map.set(x.date, { rev, count: x.count || 0 });
+            if (rev > 0) vals.push(rev);
+        }
+        vals.sort((a, b) => a - b);
+        const q = (p) => vals.length ? vals[Math.min(vals.length - 1, Math.floor(vals.length * p))] : 0;
+        const t1 = q(0.25), t2 = q(0.55), t3 = q(0.82);
+        const lvl = (v) => v <= 0 ? 0 : (v <= t1 ? 1 : (v <= t2 ? 2 : (v <= t3 ? 3 : 4)));
+
+        // Серия дней подряд с продажами (streak)
+        let curStreak = 0, bestStreak = 0, run = 0, activeDays = 0;
+        for (const x of byDay) {
+            const has = ((x.sum && x.sum[main]) || 0) > 0 || (x.count || 0) > 0;
+            if (has) { activeDays++; run++; if (run > bestStreak) bestStreak = run; }
+            else run = 0;
+        }
+        for (let i = byDay.length - 1; i >= 0; i--) {
+            const x = byDay[i];
+            const has = ((x.sum && x.sum[main]) || 0) > 0 || (x.count || 0) > 0;
+            if (has) curStreak++; else break;
+        }
+
+        // Выравниваем старт по понедельнику, чтобы строки были Пн..Вс
+        const firstDt = dayDate(byDay[0].date);
+        const lastDt = dayDate(byDay[byDay.length - 1].date);
+        const padBefore = (firstDt.getDay() + 6) % 7;
+        const cells = [];
+        for (let i = 0; i < padBefore; i++) cells.push(null);
+        for (let d = new Date(firstDt); d <= lastDt; d.setDate(d.getDate() + 1)) {
+            const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+            const rec = map.get(iso) || { rev: 0, count: 0 };
+            const label = d.toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "long" });
+            cells.push({ iso, rev: rec.rev, count: rec.count, lvl: lvl(rec.rev), tip: `${label}: ${money(rec.rev, main)} · ${rec.count} ${plural(rec.count, "заказ", "заказа", "заказов")}` });
+        }
+        const weeks = [];
+        for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
+        const dayLbls = ["Пн", "", "Ср", "", "Пт", "", "Вс"];
+        const compact = weeks.length > 20;
+        let prevMonth = -1;
+        const weekMonths = weeks.map((wk) => {
+            const firstReal = wk.find((c) => c);
+            if (!firstReal) return "";
+            const m = +firstReal.iso.slice(5, 7) - 1;
+            if (m !== prevMonth) { prevMonth = m; return MONTHS_SHORT[m] || ""; }
+            return "";
+        });
+
+        return `<div class="panel hm-panel ${compact ? "compact" : ""}" style="margin-bottom:14px">
+            <div class="panel-h hm-head">
+                <div class="ic tint-green">${icon("sparkle")}</div>
+                <div class="grow"><div class="t">Карта активности продаж</div><div class="s" id="hm-tip">Наведите или нажмите на клетку дня</div></div>
+                <div class="hm-badges">
+                    <span class="hm-b hot">🔥 Серия: ${curStreak} ${plural(curStreak, "день", "дня", "дней")}</span>
+                    <span class="hm-b">Рекорд: ${bestStreak}</span>
+                    <span class="hm-b">Активных: ${activeDays}/${byDay.length}</span>
+                </div>
+            </div>
+            <div class="hm-wrap">
+                <div class="hm-days"><span class="hm-m-pad"></span>${dayLbls.map((d) => `<span>${d}</span>`).join("")}</div>
+                <div class="hm-grid">
+                    ${weeks.map((wk, wi) => `<div class="hm-col"><span class="hm-m">${esc(weekMonths[wi])}</span>${wk.map((c) => c
+                        ? `<button type="button" class="hm-cell l${c.lvl}" data-hm="${esc(c.tip)}" title="${esc(c.tip)}" aria-label="${esc(c.tip)}"></button>`
+                        : `<span class="hm-cell empty"></span>`).join("")}</div>`).join("")}
+                </div>
+            </div>
+            <div class="hm-legend"><span>Меньше</span><i class="l0"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><span>Больше</span></div>
+        </div>`;
+    }
+    function bindSalesHeatmap() {
+        const tip = $("hm-tip");
+        if (!tip) return;
+        $view.querySelectorAll("[data-hm]").forEach((el) => {
+            el.addEventListener("mouseenter", () => { tip.textContent = el.dataset.hm; });
+            el.addEventListener("click", () => { haptic("light"); tip.textContent = el.dataset.hm; });
+        });
+    }
+
+    // ---------- Режим «Отошёл / Отпуск» (AFK) ----------
+    function afkPillText() {
+        const a = state.afk;
+        if (!a || !a.active) return "Отошёл";
+        if (a.until) {
+            const m = Math.max(1, Math.ceil((a.until * 1000 - Date.now()) / 60000));
+            return m >= 60 ? `AFK · ${Math.floor(m / 60)}ч ${m % 60 ? `${m % 60}м` : ""}` : `AFK · ${m}м`;
+        }
+        return "AFK · вкл";
+    }
+    function syncAfkPill() {
+        const btn = $("top-afk"), txt = $("top-afk-txt");
+        if (btn) btn.classList.toggle("on", !!(state.afk && state.afk.active));
+        if (txt) txt.textContent = afkPillText();
+        const sBtn = $("set-top-afk");
+        if (sBtn) {
+            sBtn.classList.toggle("primary", !!(state.afk && state.afk.active));
+            const sp = sBtn.querySelector("span");
+            if (sp) sp.textContent = state.afk && state.afk.active ? "Отошёл · вкл" : "Отошёл";
+        }
+    }
+    setInterval(() => {
+        if (state.afk && state.afk.active) {
+            if (state.afk.until && Date.now() >= state.afk.until * 1000) state.afk.active = false;
+            syncAfkPill();
+        }
+    }, 30000);
+
+    async function openAfkSheet() {
+        haptic("light");
+        const headHtml = `<div class="head"><div class="ic tint-amber" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon("pause")}</div>
+            <div style="flex:1;min-width:0"><div class="title">Режим «Отошёл / Отпуск»</div><div class="sub">Временный автоответ новым сообщениям в чате</div></div></div>`;
+        const sh = openSheet(`<div class="detail" id="afk-root">${headHtml}${sk(60, 10, 14)}${sk(160, 0, 14)}</div>`);
+        const box = sh.querySelector("#afk-root");
+        let d;
+        try { d = await api("/api/afk"); state.afk = d; syncAfkPill(); }
+        catch (e) {
+            if (box.isConnected) {
+                const needRestart = e.status === 404 || /не найден/i.test(String(e.message || ""));
+                box.innerHTML = `${headHtml}${needRestart
+                    ? `<div class="warn-box">${icon("refresh")}<div><p>Сервер Cardinal ещё работает на старой версии в памяти. Перезапустите Cardinal (кнопка ниже или Start.bat), чтобы заработал режим «Отошёл».</p></div></div>
+                       <button type="button" class="btn" id="afk-rst" style="margin-top:10px">${icon("power")}<span>Перезапустить Cardinal</span></button>`
+                    : errorBox(e)}`;
+                const rb = box.querySelector("#afk-rst");
+                if (rb) rb.addEventListener("click", () => { closeSheet(); restartSheet(); });
+            }
+            return;
+        }
+        if (!box.isConnected) return;
+
+        let chosenMin = 30;
+        const minsUntilMorning = () => {
+            const now = new Date(), t = new Date(now);
+            t.setHours(9, 0, 0, 0);
+            if (t <= now) t.setDate(t.getDate() + 1);
+            return Math.max(30, Math.round((t - now) / 60000));
+        };
+        const presets = [[15, "15 мин"], [30, "30 мин"], [60, "1 час"], [180, "3 часа"], [minsUntilMorning(), "До 09:00"], [0, "Без таймера"]];
+        const retPreview = (m) => m > 0 ? `в ${new Date(Date.now() + m * 60000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}` : "в ближайшее время";
+
+        box.innerHTML = `${headHtml}
+            ${d.active ? `<div class="afk-active-card">
+                <div class="af-t">Режим активен · вернётесь ${esc(d.return_label)}</div>
+                <div class="af-s">Отправлено автоответов: ${num(d.sent || 0, 0)} · пауза на один чат: ${d.cooldown} мин</div>
+                <button type="button" class="btn" id="afk-off" style="margin-top:10px">${icon("check")}<span>Я вернулся — выключить</span></button>
+            </div>` : ""}
+            <div class="list" style="margin-bottom:10px">
+                <div class="field"><label>На сколько отходите</label>
+                    <div class="chips" id="afk-mins">${presets.map(([m, l]) => `<button type="button" class="chip ${m === chosenMin ? "active" : ""}" data-am="${m}">${l}</button>`).join("")}</div>
+                </div>
+                <div class="field"><label for="afk-msg">Текст автоответа</label>
+                    <textarea id="afk-msg" rows="4" maxlength="1000">${esc(d.message || "")}</textarea>
+                    <div class="vars">
+                        <button type="button" class="var" data-ai="$username"><code>$username</code><span>ник покупателя</span></button>
+                        <button type="button" class="var" data-ai="$return_time"><code>$return_time</code><span>время возвращения</span></button>
+                    </div>
+                    <div class="tpl-preview" id="afk-prev"></div>
+                </div>
+                <div class="field"><label for="afk-cd">Не повторять в одном чате чаще, чем раз в (мин)</label>
+                    <input type="number" id="afk-cd" min="1" max="1440" value="${esc(d.cooldown || 15)}">
+                </div>
+            </div>
+            <button type="button" class="btn" id="afk-on">${icon("pause")}<span>${d.active ? "Обновить таймер и текст" : "Включить режим «Отошёл»"}</span></button>`;
+
+        const ta = box.querySelector("#afk-msg"), prev = box.querySelector("#afk-prev");
+        const syncPrev = () => {
+            const raw = (ta.value || "").replace(/\$return_time/g, retPreview(chosenMin));
+            prev.innerHTML = tplPreviewHtml(raw);
+        };
+        syncPrev();
+        ta.addEventListener("input", syncPrev);
+        box.querySelectorAll("[data-am]").forEach((b) => b.addEventListener("click", () => {
+            chosenMin = +b.dataset.am;
+            box.querySelectorAll("[data-am]").forEach((x) => x.classList.toggle("active", x === b));
+            syncPrev();
+        }));
+        box.querySelectorAll("[data-ai]").forEach((b) => b.addEventListener("click", () => {
+            const v = b.dataset.ai, s = ta.selectionStart ?? ta.value.length, e = ta.selectionEnd ?? ta.value.length;
+            ta.setRangeText(v, s, e, "end"); ta.focus(); syncPrev();
+        }));
+        const offBtn = box.querySelector("#afk-off");
+        if (offBtn) offBtn.addEventListener("click", async () => {
+            offBtn.disabled = true;
+            try {
+                state.afk = await api("/api/afk", { method: "POST", body: { active: false } });
+                syncAfkPill(); toast("С возвращением! Режим «Отошёл» выключен"); closeSheet();
+            } catch (err) { toast(err.message, "err"); offBtn.disabled = false; }
+        });
+        box.querySelector("#afk-on").addEventListener("click", async (e) => {
+            const btn = e.currentTarget; btn.disabled = true;
+            try {
+                state.afk = await api("/api/afk", {
+                    method: "POST",
+                    body: { active: true, minutes: chosenMin, message: ta.value, cooldown: +box.querySelector("#afk-cd").value || 15 },
+                });
+                syncAfkPill();
+                toast(`Режим «Отошёл» включён (${state.afk.return_label})`);
+                closeSheet();
+            } catch (err) { toast(err.message, "err"); btn.disabled = false; }
+        });
+    }
+
+    // ---------- Напоминания по чатам и заказам ----------
+    const REM_KEY = "cp_reminders_v1";
+    function loadReminders() {
+        try { const a = JSON.parse(localStorage.getItem(REM_KEY) || "[]"); return Array.isArray(a) ? a : []; }
+        catch (e) { return []; }
+    }
+    function saveReminders(list) {
+        try { localStorage.setItem(REM_KEY, JSON.stringify(list.slice(0, 60))); } catch (e) {}
+        updateRemindersBadge();
+    }
+    function updateRemindersBadge() {
+        const cnt = loadReminders().filter((r) => !r.done).length;
+        const dot = $("top-rem-cnt");
+        if (dot) { dot.textContent = cnt > 9 ? "9+" : String(cnt); dot.hidden = !cnt; }
+    }
+    function openReminderTarget(r) {
+        if (r.kind === "order" && r.orderId) { selectedOrderId = r.orderId; setTab("orders"); }
+        else if (r.chatId) openChatFromPlugin(r.chatId, r.chatName || "Чат");
+    }
+    function showReminderPopup(r) {
+        if (document.querySelector(`[data-rem-pop="${r.id}"]`)) return;
+        playAlertSound("order");
+        if (getPushOn() && typeof Notification !== "undefined" && Notification.permission === "granted") {
+            try {
+                const n = new Notification(`Напоминание: ${r.title}`, { body: r.note || "Пора проверить", icon: "/static/logo.svg", tag: `rem-${r.id}` });
+                n.onclick = () => { window.focus(); openReminderTarget(r); n.close(); };
+            } catch (e) {}
+        }
+        const pop = document.createElement("div");
+        pop.className = "rem-pop";
+        pop.dataset.remPop = r.id;
+        pop.innerHTML = `<div class="rp-top"><span class="ic tint-amber">${icon("clock")}</span>
+            <div class="rp-b"><div class="rp-t">${esc(r.title)}</div><div class="rp-s">${esc(r.note || "Сработало напоминание")}</div></div>
+            <button type="button" class="icon-btn rp-x" aria-label="Закрыть">${icon("check")}</button></div>
+            <div class="rp-acts">
+                <button type="button" class="btn-sm primary rp-go">${icon("external")}<span>Открыть</span></button>
+                <button type="button" class="btn-sm rp-snz">+15 мин</button>
+                <button type="button" class="btn-sm rp-done">Готово</button>
+            </div>`;
+        document.body.append(pop);
+        requestAnimationFrame(() => pop.classList.add("show"));
+        const markDone = () => {
+            const list = loadReminders().filter((x) => x.id !== r.id);
+            saveReminders(list);
+            pop.classList.remove("show");
+            setTimeout(() => pop.remove(), 220);
+        };
+        pop.querySelector(".rp-go").addEventListener("click", () => { openReminderTarget(r); markDone(); });
+        pop.querySelector(".rp-snz").addEventListener("click", () => {
+            const list = loadReminders().map((x) => x.id === r.id ? { ...x, dueAt: Date.now() + 15 * 60000, fired: false } : x);
+            saveReminders(list);
+            toast("Отложено на 15 минут");
+            pop.classList.remove("show");
+            setTimeout(() => pop.remove(), 220);
+        });
+        pop.querySelector(".rp-done").addEventListener("click", markDone);
+        pop.querySelector(".rp-x").addEventListener("click", markDone);
+    }
+    setInterval(() => {
+        if (!booted) return;
+        const list = loadReminders();
+        let changed = false;
+        const now = Date.now();
+        for (const r of list) {
+            if (!r.done && !r.fired && r.dueAt <= now) {
+                r.fired = true; changed = true;
+                showReminderPopup(r);
+            }
+        }
+        if (changed) saveReminders(list);
+    }, 10000);
+
+    function openReminderSheet(ctx) {
+        haptic("light");
+        let mins = 30;
+        const presets = [[10, "10 мин"], [15, "15 мин"], [30, "30 мин"], [60, "1 час"], [180, "3 часа"]];
+        const sh = openSheet(`<div class="detail">
+            <div class="head"><div class="ic tint-blue" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon("clock")}</div>
+                <div style="flex:1;min-width:0"><div class="title">Поставить напоминание</div><div class="sub">${esc(ctx.title)}</div></div></div>
+            <div class="list" style="margin-bottom:12px">
+                <div class="field"><label>Через сколько напомнить</label>
+                    <div class="chips" id="rm-pre">${presets.map(([m, l]) => `<button type="button" class="chip ${m === mins ? "active" : ""}" data-rm="${m}">${l}</button>`).join("")}</div>
+                    <input type="number" id="rm-min" min="1" max="10080" value="${mins}" style="margin-top:8px" placeholder="Или введите минуты вручную">
+                </div>
+                <div class="field"><label for="rm-note">Заметка</label>
+                    <input type="text" id="rm-note" maxlength="160" value="${esc(ctx.defaultNote || "")}" placeholder="Что нужно проверить?">
+                </div>
+            </div>
+            <button type="button" class="btn" id="rm-save">${icon("check")}<span>Напомнить через <b id="rm-lbl">30 мин</b></span></button>
+        </div>`);
+        const minIn = sh.querySelector("#rm-min"), lbl = sh.querySelector("#rm-lbl");
+        const syncLbl = () => {
+            const m = Math.max(1, parseInt(minIn.value, 10) || 1);
+            mins = m;
+            lbl.textContent = m >= 60 ? `${Math.floor(m / 60)} ч ${m % 60 ? `${m % 60} мин` : ""}` : `${m} мин`;
+        };
+        sh.querySelectorAll("[data-rm]").forEach((b) => b.addEventListener("click", () => {
+            minIn.value = b.dataset.rm;
+            sh.querySelectorAll("[data-rm]").forEach((x) => x.classList.toggle("active", x === b));
+            syncLbl();
+        }));
+        minIn.addEventListener("input", () => {
+            sh.querySelectorAll("[data-rm]").forEach((x) => x.classList.toggle("active", x.dataset.rm === minIn.value));
+            syncLbl();
+        });
+        sh.querySelector("#rm-save").addEventListener("click", () => {
+            syncLbl();
+            const list = loadReminders();
+            list.push({
+                id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                title: ctx.title,
+                note: sh.querySelector("#rm-note").value.trim() || ctx.defaultNote || "",
+                kind: ctx.kind,
+                orderId: ctx.orderId || null,
+                chatId: ctx.chatId || null,
+                chatName: ctx.chatName || "",
+                dueAt: Date.now() + mins * 60000,
+                done: false,
+                fired: false,
+            });
+            saveReminders(list);
+            toast(`Напоминание поставлено на ${new Date(Date.now() + mins * 60000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`);
+            closeSheet();
+        });
+    }
+
+    function openRemindersListSheet() {
+        haptic("light");
+        const sh = openSheet(`<div class="detail" id="rm-list-root"></div>`);
+        const draw = () => {
+            const list = loadReminders().filter((r) => !r.done).sort((a, b) => a.dueAt - b.dueAt);
+            const box = sh.querySelector("#rm-list-root");
+            box.innerHTML = `<div class="head"><div class="ic tint-blue" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon("clock")}</div>
+                <div style="flex:1;min-width:0"><div class="title">Напоминания</div><div class="sub">Срабатывают со звуком и уведомлением, пока открыто приложение</div></div></div>
+                ${list.length ? `<div class="list">${list.map((r) => {
+                    const leftMin = Math.max(0, Math.round((r.dueAt - Date.now()) / 60000));
+                    const whenStr = new Date(r.dueAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+                    return `<div class="item clickable" data-rg="${esc(r.id)}">
+                        <div class="ic tint-${r.kind === "order" ? "amber" : "blue"}">${icon(r.kind === "order" ? "box" : "chat")}</div>
+                        <div class="body"><div class="t">${esc(r.title)}</div><div class="s">${esc(r.note || "")} · в ${whenStr} (${leftMin ? `через ${leftMin} мин` : "сейчас"})</div></div>
+                        <button type="button" class="tpl-del" data-rdel="${esc(r.id)}" title="Удалить">${icon("trash")}</button>
+                    </div>`;
+                }).join("")}</div>` : `<div class="empty-sm">Активных напоминаний нет. Поставьте их прямо в заказе или в чате с покупателем.</div>`}`;
+            box.querySelectorAll("[data-rg]").forEach((el) => el.addEventListener("click", (e) => {
+                if (e.target.closest("[data-rdel]")) return;
+                const r = list.find((x) => x.id === el.dataset.rg);
+                if (r) { closeSheet(); openReminderTarget(r); }
+            }));
+            box.querySelectorAll("[data-rdel]").forEach((b) => b.addEventListener("click", () => {
+                saveReminders(loadReminders().filter((x) => x.id !== b.dataset.rdel));
+                toast("Напоминание удалено");
+                draw();
+            }));
+        };
+        draw();
+    }
+
+    // ---------- Защита от опечатки в цене (Сторож цен) ----------
+    function priceAnomaly(oldPrice, newPrice, cur = "₽") {
+        const oldP = Number(oldPrice), newP = Number(newPrice);
+        if (!(oldP > 0) || !(newP > 0)) return null;
+        const ratio = newP / oldP;
+        if (ratio <= 0.55) {
+            const dropPct = Math.round((1 - ratio) * 100);
+            return {
+                level: "danger",
+                short: `Цена ниже на ${dropPct}% (${money(oldP, cur)} → ${money(newP, cur)}) — проверьте, нет ли опечатки!`,
+                confirm: `⚠️ Сторож цен: вы снижаете цену на ${dropPct}%!\n\nБыло: ${money(oldP, cur)}\nСтанет: ${money(newP, cur)}\n\nВы точно уверены, что это не опечатка?`,
+            };
+        }
+        if (ratio >= 5) {
+            const mult = Math.round(ratio * 10) / 10;
+            return {
+                level: "warn",
+                short: `Цена выше в ${mult}× (${money(oldP, cur)} → ${money(newP, cur)}) — проверьте нолики!`,
+                confirm: `⚠️ Сторож цен: цена вырастает в ${mult} раза!\n\nБыло: ${money(oldP, cur)}\nСтанет: ${money(newP, cur)}\n\nВы точно хотите сохранить такую цену?`,
+            };
+        }
+        return null;
+    }
+
+    // ---------- Здоровье системы (System Doctor) ----------
+    function openDoctorSheet() {
+        haptic("light");
+        const headHtml = `<div class="head"><div class="ic tint-green" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon("shield")}</div>
+            <div style="flex:1;min-width:0"><div class="title">Здоровье системы</div><div class="sub">Пинг, туннель, ресурсы и состояние Cardinal+</div></div></div>`;
+        const sh = openSheet(`<div class="detail" id="doc-root">${headHtml}${sk(68, 10, 15)}${sk(74, 10, 15)}${sk(210, 0, 15)}</div>`);
+        const box = sh.querySelector("#doc-root");
+
+        const load = async () => {
+            if (!box || !box.isConnected) return;
+            box.innerHTML = `${headHtml}<div class="doc-loading">${sk(64, 10, 15)}${sk(76, 10, 15)}${sk(210, 0, 15)}</div>`;
+            let d;
+            try { d = await api("/api/doctor"); }
+            catch (e) {
+                if (box.isConnected) {
+                    const needRestart = e.status === 404 || /не найден/i.test(String(e.message || ""));
+                    box.innerHTML = `${headHtml}${needRestart
+                        ? `<div class="warn-box">${icon("refresh")}<div><p>Сервер Cardinal ещё работает на старой версии в памяти. Перезапустите Cardinal, чтобы заработала диагностика системы.</p></div></div>
+                           <button type="button" class="btn" id="doc-rst" style="margin-top:10px">${icon("power")}<span>Перезапустить Cardinal</span></button>`
+                        : errorBox(e)}`;
+                    const rb = box.querySelector("#doc-rst");
+                    if (rb) rb.addEventListener("click", () => { closeSheet(); restartSheet(); });
+                }
+                return;
+            }
+            if (!box.isConnected) return;
+
+            const verdict = d.status === "ok"
+                ? { t: "Система работает отлично", s: `Все ${d.ok_count} из ${d.total_checks} проверок пройдены`, ic: "check" }
+                : d.status === "warn"
+                ? { t: "Есть незначительные замечания", s: `Пройдено ${d.ok_count} из ${d.total_checks} проверок`, ic: "alert" }
+                : { t: "Обнаружены проблемы со связью", s: `Пройдено ${d.ok_count} из ${d.total_checks} проверок`, ic: "alert" };
+
+            const r = d.resources || {};
+            const resCard = (label, val, sub, pct) => {
+                const p = pct == null ? 0 : Math.max(4, Math.min(100, Math.round(pct)));
+                const cls = pct >= 85 ? "bad" : pct >= 70 ? "warn" : "ok";
+                return `<div class="doc-res">
+                    <div class="dr-top"><span>${label}</span><b class="tnum">${esc(val)}</b></div>
+                    <div class="dr-bar ${cls}"><i style="width:${p}%"></i></div>
+                    <div class="dr-sub">${esc(sub)}</div>
+                </div>`;
+            };
+
+            const resHtml = `<div class="doc-res-grid">
+                ${resCard("CPU", r.cpu != null ? `${r.cpu}%` : "—", "Нагрузка процессора", r.cpu)}
+                ${resCard("Память", r.ram_pct != null ? `${r.ram_pct}%` : "—", r.proc_mb != null ? `Cardinal: ${r.proc_mb} МБ · ${r.ram_used_gb}/${r.ram_total_gb} ГБ` : "Недоступно", r.ram_pct)}
+                ${resCard("Диск", r.disk_free_gb != null ? `${r.disk_free_gb} ГБ` : "—", r.disk_total_gb != null ? `Свободно из ${r.disk_total_gb} ГБ` : "Недоступно", r.disk_pct)}
+            </div>`;
+
+            const checksHtml = (d.checks || []).map((c) => `
+                <div class="doc-row st-${esc(c.status)}">
+                    <span class="doc-dot ${esc(c.status)}"></span>
+                    <div class="doc-b"><div class="doc-t">${esc(c.title)}</div><div class="doc-h">${esc(c.hint || "")}</div></div>
+                    <span class="doc-v tnum">${esc(c.value || "")}</span>
+                </div>`).join("");
+
+            box.innerHTML = `${headHtml}
+                <div class="doc-hero st-${esc(d.status)}">
+                    <span class="dh-ic">${icon(verdict.ic)}</span>
+                    <div class="dh-b"><div class="dh-t">${verdict.t}</div><div class="dh-s">${verdict.s} · Cardinal+ v${esc(d.plus_version)} · Python ${esc(d.python)}</div></div>
+                </div>
+                ${resHtml}
+                <div class="doc-list">${checksHtml}</div>
+                <div class="doc-meta muted">ОС: ${esc(d.os)} · Аптайм: ${uptime(d.uptime)}</div>
+                <div class="doc-acts">
+                    <button type="button" class="btn-sm primary" id="doc-recheck">${icon("refresh")}<span>Проверить ещё раз</span></button>
+                    <button type="button" class="btn-sm" id="doc-copy">${icon("layers")}<span>Скопировать отчёт</span></button>
+                    <button type="button" class="btn-sm" id="doc-logs">${icon("file")}<span>Логи</span></button>
+                </div>`;
+
+            box.querySelector("#doc-recheck").addEventListener("click", () => { haptic("light"); load(); });
+            box.querySelector("#doc-copy").addEventListener("click", async () => {
+                try { await navigator.clipboard.writeText(d.report || ""); toast("Диагностический отчёт скопирован (без секретов)"); }
+                catch (e) { toast("Не удалось скопировать", "err"); }
+            });
+            box.querySelector("#doc-logs").addEventListener("click", () => { closeSheet(); push({ type: "logs" }); });
+        };
+        load();
     }
 
     // ---------- Живые логи Cardinal ----------
@@ -6199,6 +6797,7 @@
                 <div class="field">
                     <label for="ls-price">Ваша цена за 1 шт., ${esc(d.currency)}</label>
                     <div style="display:flex;gap:8px"><input type="number" inputmode="decimal" step="any" min="0" id="ls-price" value="${esc(d.price ?? "")}" style="flex:1"><button class="btn-sm primary" id="ls-save" style="padding:0 18px">Сохранить</button></div>
+                    <div id="ls-pwarn" class="price-guard" hidden></div>
                     <div class="hint">Это цена из редактора лота — столько получите вы. Покупатель видит цену с комиссией FunPay.</div>
                 </div>
                 ${d.buyer_prices.length ? `<div class="field"><label>Покупатель заплатит</label>${d.buyer_prices.map((m) => `<div class="kv-row"><span class="k">${esc(m.name || "—")}</span><span class="v tnum">${money(m.price, m.currency)}</span></div>`).join("")}<div class="hint">Пересчитается после сохранения новой цены.</div></div>` : ""}
@@ -6219,10 +6818,22 @@
             } catch (e) { act.checked = !act.checked; toast(e.message, "err"); }
             finally { act.disabled = false; }
         });
+        const priceIn = box.querySelector("#ls-price");
+        const pWarn = box.querySelector("#ls-pwarn");
+        const syncPriceWarn = () => {
+            if (!pWarn) return;
+            const v = parseFloat(String(priceIn.value).replace(",", "."));
+            const an = priceAnomaly(d.price, v, d.currency);
+            if (an) { pWarn.hidden = false; pWarn.className = `price-guard ${an.level}`; pWarn.innerHTML = `${icon("alert")}<span>${esc(an.short)}</span>`; }
+            else { pWarn.hidden = true; pWarn.innerHTML = ""; }
+        };
+        priceIn.addEventListener("input", syncPriceWarn);
         box.querySelector("#ls-save").addEventListener("click", async (e) => {
             const btn = e.currentTarget;
-            const price = parseFloat(String(box.querySelector("#ls-price").value).replace(",", "."));
+            const price = parseFloat(String(priceIn.value).replace(",", "."));
             if (!(price > 0)) { toast("Укажите цену больше нуля", "err"); return; }
+            const an = priceAnomaly(d.price, price, d.currency);
+            if (an && !(await confirmDialog(an.confirm))) return;
             btn.disabled = true;
             try {
                 const r = await api(`/api/lots/${lot.id}`, { method: "POST", body: { price } });
@@ -6365,8 +6976,23 @@
 
         sh.querySelector("#b-apply").addEventListener("click", async () => {
             const t = targets();
+            let guardWarn = "";
+            if (st.kind !== "state") {
+                let dropCnt = 0, spikeCnt = 0, worst = null;
+                for (const l of t) {
+                    const base = l.my_price ?? l.price;
+                    const n = st.kind === "set" ? calc(0) : (base != null ? calc(base) : null);
+                    const an = priceAnomaly(base, n, l.currency || cur);
+                    if (an) {
+                        if (an.level === "danger") { dropCnt++; if (!worst) worst = `${l.title.slice(0, 36)}: ${money(base, l.currency || cur)} → ${money(n, l.currency || cur)}`; }
+                        else spikeCnt++;
+                    }
+                }
+                if (dropCnt) guardWarn = `\n\n⚠️ СТОРОЖ ЦЕН: у ${dropCnt} ${plural(dropCnt, "лота", "лотов", "лотов")} цена падает больше чем на 45% (например, ${worst}). Проверьте, нет ли опечатки!`;
+                else if (spikeCnt) guardWarn = `\n\n⚠️ СТОРОЖ ЦЕН: у ${spikeCnt} ${plural(spikeCnt, "лота", "лотов", "лотов")} цена вырастает более чем в 5 раз!`;
+            }
             const what = st.kind === "state" ? (st.value === "activate" ? "Включить" : "Выключить") + ` ${t.length} ${plural(t.length, "лот", "лота", "лотов")}?`
-                : `Изменить цену у ${t.length} ${plural(t.length, "лота", "лотов", "лотов")}? Это займёт около ${Math.max(1, Math.round(t.length * 2.5 / 60))} мин.`;
+                : `Изменить цену у ${t.length} ${plural(t.length, "лота", "лотов", "лотов")}? Это займёт около ${Math.max(1, Math.round(t.length * 2.5 / 60))} мин.${guardWarn}`;
             if (!(await confirmDialog(what))) return;
             const op = st.kind === "state" ? { kind: st.value } : { kind: st.kind, value: st.value, round: st.round };
             let job;
