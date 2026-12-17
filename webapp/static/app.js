@@ -390,6 +390,7 @@
         const el = $("toast");
         el.innerHTML = icon(kind === "ok" ? "check" : "alert") + `<span>${esc(text)}</span>`;
         el.classList.add("show");
+        if (kind === "err") playUiSound("err");
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => el.classList.remove("show"), 2300);
     }
@@ -582,6 +583,7 @@
             </div>
             <div class="spacer"></div>
             <div class="side-card"><div class="t"><span class="pulse"></span>Cardinal работает</div><span id="side-up">${state.uptime ? `${uptime(state.uptime)} · v${esc(state.version)}` : "Загрузка…"}</span></div>
+            <button class="nav-btn" id="nav-logs">${icon("file")}<span class="lbl">Живые логи</span></button>
             ${inTelegram ? `<button class="nav-btn" id="nav-browser">${icon("monitor")}<span class="lbl">Открыть в браузере</span></button>` : ""}
             <button class="nav-btn" id="nav-mobile">${icon("phone")}<span class="lbl">Мобильный вид</span></button>
             ${!inTelegram ? `<button class="nav-btn" id="nav-logout">${icon("logout")}<span class="lbl">Выйти</span></button>` : ""}`;
@@ -603,6 +605,8 @@
         if (cmdBtn) cmdBtn.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openCommandPalette(); });
         $("top-refresh").addEventListener("click", () => render(true));
         updateStockBadge();
+        const nlogs = $("nav-logs");
+        if (nlogs) nlogs.addEventListener("click", () => { haptic("light"); push({ type: "logs" }); });
         $("nav-mobile").addEventListener("click", () => setMode("mobile"));
         const nb = $("nav-browser");
         if (nb) nb.addEventListener("click", openInBrowser);
@@ -2318,35 +2322,112 @@
         quiet = { id: renderId + 1, y: window.scrollY, first: true };
         render(false, true);
     }
-    // ---------- Звук и браузерные уведомления ----------
-    const getSoundOn = () => { try { return localStorage.getItem("cp_sound") === "1"; } catch (e) { return false; } };
+    // ---------- Интерактивные звуки интерфейса и браузерные уведомления ----------
+    const getSoundOn = () => { try { return localStorage.getItem("cp_sound") !== "0"; } catch (e) { return true; } };
     const setSoundOn = (v) => { try { localStorage.setItem("cp_sound", v ? "1" : "0"); } catch (e) {} };
+    const getUiSoundOn = () => { try { return localStorage.getItem("cp_ui_sound") !== "0"; } catch (e) { return true; } };
+    const setUiSoundOn = (v) => { try { localStorage.setItem("cp_ui_sound", v ? "1" : "0"); } catch (e) {} };
+    const getTypeSoundOn = () => { try { return localStorage.getItem("cp_type_sound") !== "0"; } catch (e) { return true; } };
+    const setTypeSoundOn = (v) => { try { localStorage.setItem("cp_type_sound", v ? "1" : "0"); } catch (e) {} };
+    const getSoundVol = () => { try { const v = localStorage.getItem("cp_sound_vol"); return (v === "soft" || v === "loud") ? v : "mid"; } catch (e) { return "mid"; } };
+    const setSoundVol = (v) => { try { localStorage.setItem("cp_sound_vol", v); } catch (e) {} };
     const getPushOn = () => { try { return localStorage.getItem("cp_push") === "1"; } catch (e) { return false; } };
     const setPushOn = (v) => { try { localStorage.setItem("cp_push", v ? "1" : "0"); } catch (e) {} };
+    const volScale = () => ({ soft: 0.55, mid: 1.0, loud: 1.55 }[getSoundVol()] || 1.0);
     let audioCtx = null;
+    function getAudio() {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return null;
+        if (!audioCtx) audioCtx = new Ctx();
+        if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+        return audioCtx;
+    }
     function playAlertSound(kind = "order") {
         try {
-            const Ctx = window.AudioContext || window.webkitAudioContext;
-            if (!Ctx) return;
-            if (!audioCtx) audioCtx = new Ctx();
-            if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-            const now = audioCtx.currentTime;
-            const notes = kind === "order" ? [[880, 0, 0.14], [1108.73, 0.09, 0.18], [1318.51, 0.18, 0.28]] : [[783.99, 0, 0.13], [1046.5, 0.1, 0.22]];
+            const ctx = getAudio();
+            if (!ctx) return;
+            const now = ctx.currentTime, v = 0.105 * volScale();
+            const notes = kind === "order"
+                ? [[880, 0, 0.14], [1108.73, 0.085, 0.18], [1318.51, 0.17, 0.28]]
+                : [[783.99, 0, 0.13], [1046.5, 0.095, 0.22]];
             for (const [freq, off, dur] of notes) {
-                const osc = audioCtx.createOscillator();
-                const gain = audioCtx.createGain();
+                const osc = ctx.createOscillator(), gain = ctx.createGain();
                 osc.type = "sine";
                 osc.frequency.setValueAtTime(freq, now + off);
                 gain.gain.setValueAtTime(0.0001, now + off);
-                gain.gain.exponentialRampToValueAtTime(0.11, now + off + 0.02);
+                gain.gain.exponentialRampToValueAtTime(v, now + off + 0.018);
                 gain.gain.exponentialRampToValueAtTime(0.0001, now + off + dur);
-                osc.connect(gain);
-                gain.connect(audioCtx.destination);
-                osc.start(now + off);
-                osc.stop(now + off + dur + 0.03);
+                osc.connect(gain); gain.connect(ctx.destination);
+                osc.start(now + off); osc.stop(now + off + dur + 0.03);
             }
         } catch (e) {}
     }
+    let lastTypeSfx = 0;
+    function playUiSound(kind, force = false) {
+        try {
+            if (!force) {
+                if (kind === "type") { if (!getUiSoundOn() || !getTypeSoundOn()) return; }
+                else if (!getUiSoundOn()) return;
+            }
+            if (kind === "type") {
+                const nowMs = performance.now();
+                if (nowMs - lastTypeSfx < 38) return;
+                lastTypeSfx = nowMs;
+            }
+            const ctx = getAudio();
+            if (!ctx) return;
+            const now = ctx.currentTime, mul = volScale();
+            const glide = (f0, f1, dur, vol, type = "sine", off = 0) => {
+                const osc = ctx.createOscillator(), g = ctx.createGain();
+                osc.type = type;
+                osc.frequency.setValueAtTime(f0, now + off);
+                if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(f1, now + off + dur);
+                g.gain.setValueAtTime(0.0001, now + off);
+                g.gain.exponentialRampToValueAtTime(Math.min(0.22, vol * mul), now + off + Math.min(0.012, dur * 0.3));
+                g.gain.exponentialRampToValueAtTime(0.0001, now + off + dur);
+                osc.connect(g); g.connect(ctx.destination);
+                osc.start(now + off); osc.stop(now + off + dur + 0.02);
+            };
+            if (kind === "toggleOn") {
+                glide(460, 780, 0.068, 0.075, "sine");
+                glide(920, 1180, 0.05, 0.028, "triangle", 0.025);
+            } else if (kind === "toggleOff") {
+                glide(560, 330, 0.068, 0.068, "sine");
+            } else if (kind === "send") {
+                glide(440, 940, 0.085, 0.075, "sine");
+                glide(880, 1320, 0.085, 0.04, "sine", 0.045);
+            } else if (kind === "type") {
+                const f = 780 + Math.random() * 170;
+                glide(f, f * 0.72, 0.022, 0.028, "triangle");
+            } else if (kind === "tap") {
+                glide(620, 740, 0.032, 0.036, "sine");
+            } else if (kind === "open") {
+                glide(540, 760, 0.055, 0.05, "sine");
+                glide(760, 1020, 0.065, 0.038, "sine", 0.035);
+            } else if (kind === "err") {
+                glide(270, 200, 0.09, 0.065, "triangle");
+            }
+        } catch (e) {}
+    }
+    // Глобальная тактильная озвучка: тумблеры, печать, кнопки/вкладки
+    document.addEventListener("change", (e) => {
+        const el = e.target;
+        if (el && el.tagName === "INPUT" && el.type === "checkbox") {
+            playUiSound(el.checked ? "toggleOn" : "toggleOff");
+        }
+    }, true);
+    document.addEventListener("input", (e) => {
+        const el = e.target;
+        if (!el) return;
+        const isText = el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !/^(checkbox|radio|range|color|file|date|time)$/i.test(el.type || ""));
+        if (isText) playUiSound("type");
+    }, true);
+    document.addEventListener("click", (e) => {
+        const btn = e.target && e.target.closest("[data-tab], .chip, .segmented button, .set-tab, .btn, .btn-sm, .aero-btn, .preset-card, .icon-btn, .tpl-chip, .tpl-mode");
+        if (!btn || btn.closest(".switch") || btn.id === "al-test-ord" || btn.id === "al-test-chat" || btn.id === "al-test-send" || btn.id === "al-test-tog" || btn.id === "al-test-type") return;
+        playUiSound("tap");
+    }, true);
+
     const lastAlertAt = { order: 0, chat: 0 };
     function triggerClientAlert(kind, title, body, tab) {
         const now = Date.now();
@@ -2368,18 +2449,44 @@
             : perm === "denied" ? "Заблокировано в настройках браузера — разрешите для этого сайта"
             : perm === "unsupported" ? "Ваш браузер или Telegram WebView не поддерживает системные push-уведомления"
             : "При включении браузер попросит разрешение";
+        const curVol = getSoundVol();
         const sh = openSheet(`<div class="detail">
             <div class="head"><div class="ic tint-blue" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon("bell")}</div>
-                <div style="flex:1;min-width:0"><div class="title">Звук и уведомления</div><div class="sub">Мгновенные оповещения при новых заказах и сообщениях, пока открыто приложение</div></div></div>
+                <div style="flex:1;min-width:0"><div class="title">Звуки и уведомления</div><div class="sub">Интерактивные звуки интерфейса и сигналы о новых заказах</div></div></div>
             <div class="list" style="margin-bottom:12px">
-                <div class="item no-icon"><div class="body"><div class="t">Звуковые оповещения</div><div class="s">Мягкий сигнал при новом заказе или сообщении в чате</div></div>${sw('id="al-sound"', getSoundOn())}</div>
+                <div class="item no-icon"><div class="body"><div class="t">Интерактивные звуки интерфейса</div><div class="s">Тумблеры вкл/выкл, отправка сообщений, переключение вкладок</div></div>${sw('id="al-ui"', getUiSoundOn())}</div>
+                <div class="item no-icon"><div class="body"><div class="t">Звук при печати текста</div><div class="s">Мягкий тактильный отклик клавиш в чатах и поиске</div></div>${sw('id="al-type"', getTypeSoundOn())}</div>
+                <div class="field"><label>Громкость звуков</label>
+                    <div class="segmented" id="al-vol">${[["soft", "Тихо"], ["mid", "Средне"], ["loud", "Ярко"]].map(([k, l]) => `<button type="button" data-vol="${k}" class="${curVol === k ? "active" : ""}">${l}</button>`).join("")}</div>
+                </div>
+            </div>
+            <div class="list" style="margin-bottom:12px">
+                <div class="item no-icon"><div class="body"><div class="t">Звук новых заказов и чатов</div><div class="s">Мелодичный сигнал при новом заказе или сообщении</div></div>${sw('id="al-sound"', getSoundOn())}</div>
                 <div class="item no-icon"><div class="body"><div class="t">Уведомления в браузере</div><div class="s" id="al-perm">${esc(permNote)}</div></div>${sw('id="al-push"', getPushOn() && perm === "granted")}</div>
             </div>
             <div class="al-test-row">
-                <button type="button" class="btn-sm" id="al-test-ord">${icon("box")}<span>Проверить звук заказа</span></button>
-                <button type="button" class="btn-sm" id="al-test-chat">${icon("chat")}<span>Проверить звук чата</span></button>
+                <button type="button" class="btn-sm" id="al-test-ord">${icon("box")}<span>Заказ</span></button>
+                <button type="button" class="btn-sm" id="al-test-send">${icon("send")}<span>Отправка</span></button>
+                <button type="button" class="btn-sm" id="al-test-tog">${icon("sparkle")}<span>Тумблер</span></button>
+                <button type="button" class="btn-sm" id="al-test-type">${icon("chat")}<span>Печать</span></button>
             </div>
         </div>`);
+        sh.querySelector("#al-ui").addEventListener("change", (e) => {
+            setUiSoundOn(e.target.checked);
+            toast(e.target.checked ? "Звуки интерфейса включены" : "Звуки интерфейса выключены");
+            onUpdated && onUpdated();
+        });
+        sh.querySelector("#al-type").addEventListener("change", (e) => {
+            setTypeSoundOn(e.target.checked);
+            if (e.target.checked) playUiSound("type", true);
+            toast(e.target.checked ? "Звук печати включён" : "Звук печати выключен");
+            onUpdated && onUpdated();
+        });
+        sh.querySelectorAll("[data-vol]").forEach((b) => b.addEventListener("click", () => {
+            setSoundVol(b.dataset.vol);
+            sh.querySelectorAll("[data-vol]").forEach((x) => x.classList.toggle("active", x === b));
+            playUiSound("toggleOn", true);
+        }));
         sh.querySelector("#al-sound").addEventListener("change", (e) => {
             setSoundOn(e.target.checked);
             if (e.target.checked) playAlertSound("order");
@@ -2406,7 +2513,9 @@
             onUpdated && onUpdated();
         });
         sh.querySelector("#al-test-ord").addEventListener("click", () => { playAlertSound("order"); haptic("light"); });
-        sh.querySelector("#al-test-chat").addEventListener("click", () => { playAlertSound("chat"); haptic("light"); });
+        sh.querySelector("#al-test-send").addEventListener("click", () => { playUiSound("send", true); haptic("light"); });
+        sh.querySelector("#al-test-tog").addEventListener("click", () => { playUiSound("toggleOn", true); setTimeout(() => playUiSound("toggleOff", true), 260); haptic("light"); });
+        sh.querySelector("#al-test-type").addEventListener("click", () => { for (let i = 0; i < 4; i++) setTimeout(() => { lastTypeSfx = 0; playUiSound("type", true); }, i * 75); haptic("light"); });
     }
 
     // ---------- Быстрый поиск Ctrl+K (Command Palette) ----------
@@ -2421,6 +2530,7 @@
         if (!booted) return;
         if (cmdkOpen) { closeCommandPalette(); return; }
         cmdkOpen = true;
+        playUiSound("open");
         const wrap = document.createElement("div");
         wrap.id = "cmdk-root";
         wrap.className = "cmdk-bd";
@@ -2555,15 +2665,29 @@
             api("/api/plugins").then((r) => { cmdkPlugins = r.plugins || []; if (cmdkOpen && inp.value.trim()) renderList(); }).catch(() => {});
         }
     }
-    document.addEventListener("keydown", (e) => {
-        if ((e.ctrlKey || e.metaKey) && String(e.key || "").toLowerCase() === "k") {
+    window.addEventListener("keydown", (e) => {
+        const isK = e.code === "KeyK" || /^[kл]$/i.test(String(e.key || ""));
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && isK) {
             e.preventDefault();
+            e.stopPropagation();
             openCommandPalette();
-        } else if (e.key === "Escape" && cmdkOpen) {
-            e.preventDefault();
-            closeCommandPalette();
+            return;
         }
-    });
+        if (e.key === "Escape" && cmdkOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeCommandPalette();
+            return;
+        }
+        // Клавиша «/» вне полей ввода — альтернатива Ctrl+K (на случай, если Telegram перехватывает Ctrl+K)
+        if (!cmdkOpen && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "/" || e.code === "Slash")) {
+            const a = document.activeElement;
+            if (!a || !/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) {
+                e.preventDefault();
+                openCommandPalette();
+            }
+        }
+    }, true);
 
     async function pollPulse(forceSoft = false) {
         if (!booted || document.hidden || pulseBusy) return;
@@ -2695,6 +2819,7 @@
             haptic("light");
             try {
                 const r = await api(`/api/chats/${chat.id}/send`, { method: "POST", body: { text } });
+                playUiSound("send");
                 input.value = ""; autosize();
                 append(r.messages, true);
                 if (!r.messages.length) setTimeout(poll, 1500);
@@ -4267,9 +4392,9 @@
             ["appearance", "Внешний вид", "monitor"],
         ];
 
-        paint(`${pageHead("Настройки", "Изменения применяются сразу")}
+        paint(`${pageHead("Настройки", "Изменения применяются сразу", `<div style="display:flex;gap:8px;align-items:center"><button type="button" class="btn-sm" id="set-top-logs">${icon("file")}<span>Логи</span></button><button type="button" class="btn-sm" id="set-top-sfx">${icon("bell")}<span>Звуки</span></button></div>`)}
             <div class="set-top">
-                <label class="search">${icon("search")}<input id="set-q" type="search" placeholder="Найти настройку: автовыдача, тикет, тихие часы, шрифт…" value="${esc(settingsQuery)}" autocomplete="off"></label>
+                <label class="search">${icon("search")}<input id="set-q" type="search" placeholder="Найти настройку: автовыдача, тикет, тихие часы, логи, звуки…" value="${esc(settingsQuery)}" autocomplete="off"></label>
             </div>
             <div class="set-layout">
                 <nav class="set-nav" id="set-nav" aria-label="Разделы настроек"></nav>
@@ -4278,6 +4403,10 @@
 
         const navEl = $("set-nav");
         const contentEl = $("set-content");
+        const topLogs = $("set-top-logs");
+        if (topLogs) topLogs.addEventListener("click", () => { haptic("light"); push({ type: "logs" }); });
+        const topSfx = $("set-top-sfx");
+        if (topSfx) topSfx.addEventListener("click", () => openAlertSettings(() => { const s = $("al-sub"); if (s) s.textContent = alertSub(); }));
 
         const renderToggleRow = (i) => {
             const key = `${i.section}.${i.option}`;
@@ -4342,7 +4471,7 @@
             return `<div class="grp">${sectionHead(title)}<div class="list">${matched.map((r) => r.html).join("")}</div></div>`;
         };
 
-        const alertSub = () => `${getSoundOn() ? "Звук вкл" : "Звук выкл"} · ${getPushOn() ? "Push вкл" : "Push выкл"}`;
+        const alertSub = () => `${getUiSoundOn() ? "Интерактив вкл" : "Интерактив выкл"} · ${getSoundOn() ? "Сигналы вкл" : "Сигналы выкл"}${getPushOn() ? " · Push" : ""}`;
         const staticBlocks = {
             tg: [
                 {
