@@ -8,6 +8,7 @@
 Заказы, чаты с покупателями, лоты, отзывы, склад автовыдачи, аналитика и плагины — в одном окне на телефоне с панелью **Liquid Glass** и в расширенной **Панели** на компьютере.
 
 [![Release](https://img.shields.io/github/v/release/popojojo186-a11y/CardinalPlus?label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F&color=2563EB&style=for-the-badge)](https://github.com/popojojo186-a11y/CardinalPlus/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/popojojo186-a11y/CardinalPlus/ci.yml?label=CI&style=for-the-badge)](https://github.com/popojojo186-a11y/CardinalPlus/actions/workflows/ci.yml)
 [![Downloads](https://img.shields.io/github/downloads/popojojo186-a11y/CardinalPlus/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9&color=10B981&style=for-the-badge)](https://github.com/popojojo186-a11y/CardinalPlus/releases)
 [![Telegram Shop](https://img.shields.io/badge/%D0%9F%D0%BB%D0%B0%D0%B3%D0%B8%D0%BD%D1%8B-%40sqeyeshopbot-0EA5E9?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/sqeyeshopbot)
 
@@ -66,6 +67,8 @@
 | **🏷 Лоты и склад** | Фильтры по категории, статусу и цене, массовое редактирование цен, копирование лотов, расписание и склад автовыдачи. |
 | **🧩 Плагины** | Сводная KPI-панель, поиск по `/командам` и автору, установка `.py` с проверкой кода, обновление в 1 клик, откат на прошлую версию и собственный UI плагинов. |
 | **🎨 Персонализация** | **6 режимов оформления** (Aero Синий, Aero Cardinal, Классика × светлая / тёмная), выбор округлых шрифтов (по умолчанию **Nunito**) и анимированные фоны (волны, призмы, сетка). |
+| **⚡ Поиск `Ctrl+K` и логи** | Мгновенная командная палитра `Ctrl+K` (переход к разделам, чатам, плагинам и темам), **живые логи Cardinal** с фильтром ошибок и автоскрытием секретов. |
+| **🔔 Звук, Push и шаблоны** | Звуковые и браузерные уведомления о новых заказах и сообщениях, конструктор автоответов и шаблонов с кликабельными переменными и живым предпросмотром. |
 | **🔄 Автообновление** | Бот сам сообщает о новой версии — обновиться можно одной кнопкой в приложении или командой `/update`. Ваши настройки, ключи и плагины не затрагиваются. |
 
 <details>

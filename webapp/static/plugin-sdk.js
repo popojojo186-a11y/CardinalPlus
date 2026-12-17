@@ -46,7 +46,7 @@
     } catch (e) {}
     const link = document.createElement("link");
     link.rel = "stylesheet";
-    let parentCss = "/static/style.css?v=aero11";
+    let parentCss = "/static/style.css?v=aero12";
     try {
         const pl = parent.document.querySelector('link[rel="stylesheet"][href*="/static/style.css"]');
         if (pl && pl.getAttribute("href")) parentCss = pl.getAttribute("href");

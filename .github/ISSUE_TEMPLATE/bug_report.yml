@@ -1,0 +1,42 @@
+name: Сообщить об ошибке
+description: Нашли баг в Cardinal Plus или в приложении Telegram Mini App
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за обращение! Убедитесь, что не прикрепляете `golden_key`, токен Telegram-бота или пароли.
+        (Во вкладке **Настройки → Живые логи Cardinal** секреты скрываются автоматически.)
+  - type: input
+    id: version
+    attributes:
+      label: Версия Cardinal Plus
+      placeholder: например, 1.2.1
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Где возникла проблема
+      options:
+        - Windows (Telegram Mini App — телефон)
+        - Windows (Панель в браузере / ПК)
+        - Linux / VPS (Telegram Mini App — телефон)
+        - Linux / VPS (Панель в браузере / ПК)
+        - Бот в Telegram / консоль
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Что случилось и как повторить
+      placeholder: Опишите шаги, после которых появилась ошибка, и что вы ожидали увидеть.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи или скриншот (если есть)
+      description: Можно скопировать через «Настройки → Живые логи Cardinal → Копировать».
+      render: text

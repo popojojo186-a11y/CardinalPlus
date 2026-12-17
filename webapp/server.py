@@ -1213,6 +1213,80 @@ class WebApp:
                 limit = 300
             return self.audit.read(q.get("kind") or "", q.get("q") or "", limit)
 
+        @self.route("GET", "/api/logs")
+        def logs_tail(user, m, q, body):
+            """Хвост файла logs/log.log с фильтрами по уровню и автоматическим скрытием секретов."""
+            try:
+                limit = max(20, min(1500, int(q.get("limit") or 300)))
+            except ValueError:
+                limit = 300
+            level = (q.get("level") or "").strip().upper()
+            search = (q.get("q") or "").strip().lower()
+            want_raw = q.get("raw") == "1"
+            log_path = os.path.join("logs", "log.log")
+            if not os.path.isfile(log_path):
+                return {"entries": [], "counts": {"": 0, "E": 0, "W": 0, "I": 0, "D": 0}, "size": 0, "raw": ""}
+            # Секреты, которые никогда не должны попадать в выдачу лога
+            secrets = []
+            try:
+                for sec, key in (("FunPay", "golden_key"), ("Telegram", "token"), ("Telegram", "secretKeyHash")):
+                    v = crd.MAIN_CFG.get(sec, key, fallback="").strip()
+                    if len(v) >= 8 and v != "ХешСекретногоПароля":
+                        secrets.append(v)
+            except Exception:
+                pass
+            bot_tok_re = re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b")
+            gk_re = re.compile(r"(golden_key\s*[=:]\s*)[A-Za-z0-9]{16,}", re.I)
+
+            def scrub(text: str) -> str:
+                for s in secrets:
+                    if s in text:
+                        text = text.replace(s, "***")
+                text = bot_tok_re.sub("***", text)
+                text = gk_re.sub(r"\1***", text)
+                return text
+
+            max_bytes = 512 * 1024
+            try:
+                size = os.path.getsize(log_path)
+                with open(log_path, "rb") as f:
+                    if size > max_bytes:
+                        f.seek(size - max_bytes)
+                        f.readline()  # пропускаем обрезанную первую строку
+                    chunk = f.read().decode("utf-8", errors="replace")
+            except OSError as e:
+                raise ApiError(f"Не удалось прочитать файл лога: {e}")
+
+            chunk = scrub(chunk)
+            line_re = re.compile(r"^\[([^\]]+)\]\[([^\]]+)\]\[(\d+)\]>\s*([A-Z]):\s*(.*)$")
+            parsed: list[dict] = []
+            for raw_line in chunk.splitlines():
+                mm = line_re.match(raw_line)
+                if mm:
+                    ts, fname, lineno, lvl, msg = mm.groups()
+                    norm_lvl = "E" if lvl in ("E", "C") else ("W" if lvl == "W" else ("I" if lvl == "I" else "D"))
+                    parsed.append({"ts": ts, "src": f"{fname}:{lineno}", "lvl": norm_lvl, "msg": msg})
+                elif parsed:
+                    parsed[-1]["msg"] += "\n" + raw_line
+
+            # Счётчики по всему прочитанному хвосту (до фильтра по уровню)
+            counts = {"": len(parsed), "E": 0, "W": 0, "I": 0, "D": 0}
+            for e in parsed:
+                counts[e["lvl"]] = counts.get(e["lvl"], 0) + 1
+
+            filtered = parsed
+            if level in ("E", "W", "I", "D"):
+                filtered = [e for e in filtered if e["lvl"] == level]
+            if search:
+                filtered = [e for e in filtered if search in e["msg"].lower() or search in e["src"].lower() or search in e["ts"].lower()]
+
+            sliced = filtered[-limit:]
+            sliced.reverse()  # новые сверху
+            out = {"entries": sliced, "counts": counts, "size": size}
+            if want_raw:
+                out["raw"] = "\n".join(f"[{e['ts']}][{e['src']}] {e['lvl']}: {e['msg']}" for e in reversed(sliced))
+            return out
+
         @self.route("GET", "/api/plugins")
         def plugins(user, m, q, body):
             items = [self._plugin_entry(u, p) for u, p in crd.plugins.items()]

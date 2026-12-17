@@ -1,0 +1,67 @@
+name: Cardinal Plus CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    name: Syntax, Assets & Security Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check Python syntax (zero SyntaxWarnings)
+        run: python -W error::SyntaxWarning -m compileall -q .
+
+      - name: Check WebApp JS syntax
+        run: |
+          node --check webapp/static/app.js
+          node --check webapp/static/plugin-sdk.js
+
+      - name: Check CSS braces & version consistency
+        run: |
+          node -e '
+            const fs = require("fs");
+            const css = fs.readFileSync("webapp/static/style.css", "utf8");
+            const o = (css.match(/\{/g) || []).length;
+            const c = (css.match(/\}/g) || []).length;
+            if (o !== c || o < 1000) throw new Error(`Unbalanced CSS braces: ${o}/${c}`);
+            const ver = fs.readFileSync("webapp/version.py", "utf8");
+            if (!/^VERSION\s*=\s*"\d+\.\d+\.\d+"/m.test(ver)) throw new Error("Invalid VERSION in webapp/version.py");
+            console.log(`CSS OK (${o}/${c}), version.py OK`);
+          '
+
+      - name: Check no Telegram bot tokens leaked
+        run: |
+          python -c '
+          import os, re, sys
+          tok = re.compile(rb"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b")
+          bad = []
+          for root, dirs, files in os.walk("."):
+              dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "docs")]
+              for fn in files:
+                  p = os.path.join(root, fn)
+                  if os.path.getsize(p) > 2_000_000:
+                      continue
+                  with open(p, "rb") as f:
+                      if tok.search(f.read()):
+                          bad.append(p)
+          if bad:
+              print("Potential bot token found in:", bad)
+              sys.exit(1)
+          print("No leaked bot tokens detected.")
+          '

@@ -341,6 +341,8 @@
         history: '<path d="M12 7v5l3 2"/><path d="M3.5 12a8.5 8.5 0 1 0 2.4-5.9L3.5 8.5"/><path d="M3.5 4v4.5H8"/>',
         trash: '<path d="M4 7h16M9.5 7V4.5h5V7"/><path d="M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5"/>',
         ban: '<circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>',
+        bell: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+        file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h6"/>',
         belloff: '<path d="M3 3l18 18"/><path d="M8.6 3.9A6 6 0 0 1 18 8.5c0 3 .5 5 1.2 6.4M17 17H3.5S6 15 6 8.5c0-.7.1-1.3.3-1.9"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>',
         external: '<path d="M14 4h6v6"/><path d="M20 4 10.5 13.5"/><path d="M18.5 14v4.5A1.5 1.5 0 0 1 17 20H5.5A1.5 1.5 0 0 1 4 18.5V7a1.5 1.5 0 0 1 1.5-1.5H10"/>',
         box: '<path d="M21 7.5 12 3 3 7.5v9L12 21l9-4.5z"/><path d="m3 7.5 9 4.5 9-4.5M12 12v9"/>',
@@ -586,7 +588,7 @@
         requestAnimationFrame(positionNavIndicator);
 
         $("topbar").innerHTML = `
-            <label class="search">${icon("search")}<input id="top-q" type="search" placeholder="Поиск заказов по товару, нику, номеру…" autocomplete="off" value="${esc(ordersQuery)}"></label>
+            <label class="search top-search">${icon("search")}<input id="top-q" type="search" placeholder="Поиск заказов или Ctrl+K для быстрого перехода…" autocomplete="off" value="${esc(ordersQuery)}"><button type="button" class="kbd-hint" id="top-cmdk" title="Быстрый поиск по всему приложению (Ctrl+K)">Ctrl K</button></label>
             <div class="grow"></div>
             <span class="online"><span class="pulse"></span>Онлайн</span>
             <button class="icon-btn" id="top-refresh" title="Обновить">${icon("refresh")}</button>
@@ -597,6 +599,8 @@
             ordersQuery = e.target.value;
             if (currentTab === "orders" && !stack.length) render(); else setTab("orders");
         });
+        const cmdBtn = $("top-cmdk");
+        if (cmdBtn) cmdBtn.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openCommandPalette(); });
         $("top-refresh").addEventListener("click", () => render(true));
         updateStockBadge();
         $("nav-mobile").addEventListener("click", () => setMode("mobile"));
@@ -677,7 +681,7 @@
         removeAzIndex();
         if (!refresh && !soft) window.scrollTo(0, 0);
         const screen = stack.length ? stack[stack.length - 1] : { type: currentTab };
-        const renderers = { home: renderHome, orders: renderOrders, chats: renderChats, chat: renderChat, lots: renderLots, plugins: renderPlugins, settings: renderSettings, plugin: renderPlugin, blacklist: renderBlacklist, stock: renderStock, stockfile: renderStockFile, stats: renderStats, reviews: renderReviews, buyers: renderBuyers, schedule: renderSchedule, audit: renderAudit };
+        const renderers = { home: renderHome, orders: renderOrders, chats: renderChats, chat: renderChat, lots: renderLots, plugins: renderPlugins, settings: renderSettings, plugin: renderPlugin, blacklist: renderBlacklist, stock: renderStock, stockfile: renderStockFile, stats: renderStats, reviews: renderReviews, buyers: renderBuyers, schedule: renderSchedule, audit: renderAudit, logs: renderLogs };
         renderers[screen.type](screen, () => id === renderId, refresh);
     }
 
@@ -2314,6 +2318,253 @@
         quiet = { id: renderId + 1, y: window.scrollY, first: true };
         render(false, true);
     }
+    // ---------- Звук и браузерные уведомления ----------
+    const getSoundOn = () => { try { return localStorage.getItem("cp_sound") === "1"; } catch (e) { return false; } };
+    const setSoundOn = (v) => { try { localStorage.setItem("cp_sound", v ? "1" : "0"); } catch (e) {} };
+    const getPushOn = () => { try { return localStorage.getItem("cp_push") === "1"; } catch (e) { return false; } };
+    const setPushOn = (v) => { try { localStorage.setItem("cp_push", v ? "1" : "0"); } catch (e) {} };
+    let audioCtx = null;
+    function playAlertSound(kind = "order") {
+        try {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) return;
+            if (!audioCtx) audioCtx = new Ctx();
+            if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+            const now = audioCtx.currentTime;
+            const notes = kind === "order" ? [[880, 0, 0.14], [1108.73, 0.09, 0.18], [1318.51, 0.18, 0.28]] : [[783.99, 0, 0.13], [1046.5, 0.1, 0.22]];
+            for (const [freq, off, dur] of notes) {
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = "sine";
+                osc.frequency.setValueAtTime(freq, now + off);
+                gain.gain.setValueAtTime(0.0001, now + off);
+                gain.gain.exponentialRampToValueAtTime(0.11, now + off + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.0001, now + off + dur);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start(now + off);
+                osc.stop(now + off + dur + 0.03);
+            }
+        } catch (e) {}
+    }
+    const lastAlertAt = { order: 0, chat: 0 };
+    function triggerClientAlert(kind, title, body, tab) {
+        const now = Date.now();
+        if (now - (lastAlertAt[kind] || 0) < 4000) return;
+        lastAlertAt[kind] = now;
+        if (getSoundOn()) playAlertSound(kind);
+        if (getPushOn() && typeof Notification !== "undefined" && Notification.permission === "granted") {
+            try {
+                const n = new Notification(title, { body, icon: "/static/logo.svg", tag: `cp-${kind}` });
+                n.onclick = () => { window.focus(); if (tab) setTab(tab); n.close(); };
+            } catch (e) {}
+        }
+    }
+    function openAlertSettings(onUpdated) {
+        haptic();
+        const hasNotif = typeof Notification !== "undefined";
+        const perm = hasNotif ? Notification.permission : "unsupported";
+        const permNote = perm === "granted" ? "Разрешение выдано браузером"
+            : perm === "denied" ? "Заблокировано в настройках браузера — разрешите для этого сайта"
+            : perm === "unsupported" ? "Ваш браузер или Telegram WebView не поддерживает системные push-уведомления"
+            : "При включении браузер попросит разрешение";
+        const sh = openSheet(`<div class="detail">
+            <div class="head"><div class="ic tint-blue" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon("bell")}</div>
+                <div style="flex:1;min-width:0"><div class="title">Звук и уведомления</div><div class="sub">Мгновенные оповещения при новых заказах и сообщениях, пока открыто приложение</div></div></div>
+            <div class="list" style="margin-bottom:12px">
+                <div class="item no-icon"><div class="body"><div class="t">Звуковые оповещения</div><div class="s">Мягкий сигнал при новом заказе или сообщении в чате</div></div>${sw('id="al-sound"', getSoundOn())}</div>
+                <div class="item no-icon"><div class="body"><div class="t">Уведомления в браузере</div><div class="s" id="al-perm">${esc(permNote)}</div></div>${sw('id="al-push"', getPushOn() && perm === "granted")}</div>
+            </div>
+            <div class="al-test-row">
+                <button type="button" class="btn-sm" id="al-test-ord">${icon("box")}<span>Проверить звук заказа</span></button>
+                <button type="button" class="btn-sm" id="al-test-chat">${icon("chat")}<span>Проверить звук чата</span></button>
+            </div>
+        </div>`);
+        sh.querySelector("#al-sound").addEventListener("change", (e) => {
+            setSoundOn(e.target.checked);
+            if (e.target.checked) playAlertSound("order");
+            toast(e.target.checked ? "Звук уведомлений включён" : "Звук уведомлений выключен");
+            onUpdated && onUpdated();
+        });
+        sh.querySelector("#al-push").addEventListener("change", async (e) => {
+            const inp = e.target;
+            if (!inp.checked) { setPushOn(false); toast("Уведомления браузера выключены"); onUpdated && onUpdated(); return; }
+            if (!hasNotif) { inp.checked = false; toast("Браузер не поддерживает системные уведомления", "err"); return; }
+            try {
+                const p = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+                if (p === "granted") {
+                    setPushOn(true);
+                    sh.querySelector("#al-perm").textContent = "Разрешение выдано браузером";
+                    new Notification("Cardinal+", { body: "Уведомления подключены — вы не пропустите новые заказы и чаты.", icon: "/static/logo.svg" });
+                    toast("Уведомления браузера включены");
+                } else {
+                    inp.checked = false;
+                    setPushOn(false);
+                    toast("Нет разрешения на уведомления в браузере", "err");
+                }
+            } catch (err) { inp.checked = false; setPushOn(false); toast("Не удалось запросить разрешение", "err"); }
+            onUpdated && onUpdated();
+        });
+        sh.querySelector("#al-test-ord").addEventListener("click", () => { playAlertSound("order"); haptic("light"); });
+        sh.querySelector("#al-test-chat").addEventListener("click", () => { playAlertSound("chat"); haptic("light"); });
+    }
+
+    // ---------- Быстрый поиск Ctrl+K (Command Palette) ----------
+    let cmdkOpen = false;
+    let cmdkPlugins = null;
+    function closeCommandPalette() {
+        const el = document.getElementById("cmdk-root");
+        if (el) el.remove();
+        cmdkOpen = false;
+    }
+    function openCommandPalette() {
+        if (!booted) return;
+        if (cmdkOpen) { closeCommandPalette(); return; }
+        cmdkOpen = true;
+        const wrap = document.createElement("div");
+        wrap.id = "cmdk-root";
+        wrap.className = "cmdk-bd";
+        wrap.innerHTML = `<div class="cmdk-box" role="dialog" aria-label="Быстрый поиск">
+            <div class="cmdk-in-row">
+                ${icon("search")}
+                <input id="cmdk-in" type="search" placeholder="Перейти к разделу, чату, плагину или действию…" autocomplete="off" spellcheck="false">
+                <kbd class="kbd-hint">Esc</kbd>
+            </div>
+            <div class="cmdk-list" id="cmdk-list"></div>
+            <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> выбор</span><span><kbd>Enter</kbd> открыть</span><span><kbd>Esc</kbd> закрыть</span></div>
+        </div>`;
+        document.body.append(wrap);
+        const inp = wrap.querySelector("#cmdk-in");
+        const listEl = wrap.querySelector("#cmdk-list");
+        let items = [];
+        let activeIdx = 0;
+
+        const baseNav = [
+            { group: "Разделы", title: "Главная (Дашборд)", sub: "Баланс, выручка, автоматизация", ic: "home", tint: "blue", kw: "главная дашборд home баланс", run: () => setTab("home") },
+            { group: "Разделы", title: "Заказы", sub: "Список, фильтры, выгрузка CSV", ic: "box", tint: "amber", kw: "заказы orders csv", run: () => setTab("orders") },
+            { group: "Разделы", title: "Чаты", sub: "Переписки и быстрые шаблоны", ic: "chat", tint: "blue", kw: "чаты сообщения chats", run: () => setTab("chats") },
+            { group: "Разделы", title: "Лоты", sub: "Управление ценами и категориями", ic: "tag", tint: "violet", kw: "лоты цены lots", run: () => setTab("lots") },
+            { group: "Разделы", title: "Склад автовыдачи", sub: "Файлы с товарами", ic: "inbox", tint: "teal", kw: "склад автовыдача stock", run: () => isDesktop() ? setTab("stock") : push({ type: "stock" }) },
+            { group: "Разделы", title: "Статистика продаж", sub: "Графики, сравнение периодов, прибыль", ic: "chart", tint: "green", kw: "статистика графики прибыль stats", run: () => isDesktop() ? setTab("stats") : push({ type: "stats" }) },
+            { group: "Разделы", title: "Отзывы", sub: "Оценки и ответы покупателям", ic: "star", tint: "amber", kw: "отзывы reviews", run: () => isDesktop() ? setTab("reviews") : push({ type: "reviews" }) },
+            { group: "Разделы", title: "Покупатели", sub: "База клиентов и заметки", ic: "users", tint: "blue", kw: "покупатели клиенты buyers", run: () => isDesktop() ? setTab("buyers") : push({ type: "buyers" }) },
+            { group: "Разделы", title: "Плагины", sub: "Управление и установка .py", ic: "puzzle", tint: "violet", kw: "плагины plugins", run: () => setTab("plugins") },
+            { group: "Разделы", title: "Настройки", sub: "Автоматизация, уведомления, персонализация", ic: "sliders", tint: "gray", kw: "настройки settings", run: () => setTab("settings") },
+            { group: "Инструменты", title: "Живые логи Cardinal", sub: "Поток логов с фильтром ошибок и поиском", ic: "file", tint: "red", kw: "логи консоль ошибки logs debug", run: () => push({ type: "logs" }) },
+            { group: "Инструменты", title: "Журнал действий", sub: "История изменений в приложении", ic: "history", tint: "gray", kw: "журнал аудит audit", run: () => push({ type: "audit" }) },
+            { group: "Инструменты", title: "Чёрный список", sub: "Заблокированные покупатели", ic: "ban", tint: "red", kw: "чс чёрный список blacklist", run: () => push({ type: "blacklist" }) },
+            { group: "Инструменты", title: "Расписание лотов", sub: "Включение и выключение по времени", ic: "clock", tint: "blue", kw: "расписание schedule", run: () => push({ type: "schedule" }) },
+        ];
+        const quickActions = [
+            { group: "Быстрые действия", title: "Обновить текущий экран", sub: "Загрузить свежие данные с FunPay", ic: "refresh", tint: "blue", kw: "обновить refresh перезагрузить", run: () => render(true) },
+            { group: "Быстрые действия", title: root.dataset.theme === "dark" ? "Включить светлую тему" : "Включить тёмную тему", sub: "Быстрое переключение оформления", ic: "sparkle", tint: "amber", kw: "тема светлая тёмная dark light theme", run: () => { const nxt = root.dataset.theme === "dark" ? "light" : "dark"; try { localStorage.setItem("cp_theme", nxt); } catch (e) {} applyTheme(); toast(nxt === "dark" ? "Тёмная тема" : "Светлая тема"); } },
+            { group: "Быстрые действия", title: "Звук и уведомления в браузере", sub: `${getSoundOn() ? "Звук вкл" : "Звук выкл"} · ${getPushOn() ? "Push вкл" : "Push выкл"}`, ic: "bell", tint: "blue", kw: "звук уведомления push sound bell", run: () => openAlertSettings() },
+            { group: "Быстрые действия", title: "Стиль: Aero Синий", sub: "Минималистичный Frutiger Aero", ic: "sparkle", tint: "blue", kw: "стиль aero синий дизайн", run: () => { setDesign("aero"); toast("Стиль: Aero Синий"); } },
+            { group: "Быстрые действия", title: "Стиль: Aero Cardinal", sub: "Фирменная красно-чёрная палитра", ic: "sparkle", tint: "red", kw: "стиль aero cardinal красный дизайн", run: () => { setDesign("aero-red"); toast("Стиль: Aero Cardinal"); } },
+            { group: "Быстрые действия", title: "Стиль: Классика Cardinal", sub: "Прежний дизайн интерфейса", ic: "sparkle", tint: "gray", kw: "стиль классика старый дизайн classic", run: () => { setDesign("classic"); toast("Стиль: Классика"); } },
+            { group: "Быстрые действия", title: "Резервная копия настроек", sub: "Сохранить или восстановить Cardinal", ic: "shield", tint: "green", kw: "бэкап резервная копия backup", run: () => backupSheet() },
+            { group: "Быстрые действия", title: "Проверить обновление Cardinal Plus", sub: "Сверить версию с GitHub Releases", ic: "refresh", tint: "brand", kw: "обновление версия update github", run: () => updateSheet() },
+        ];
+
+        const buildItems = (rawQ) => {
+            const q = rawQ.trim().toLowerCase();
+            const out = [];
+            const match = (it) => !q || `${it.title} ${it.sub || ""} ${it.kw || ""}`.toLowerCase().includes(q);
+            for (const it of [...baseNav, ...quickActions]) if (match(it)) out.push(it);
+            for (const c of (chatState.list || []).slice(0, 40)) {
+                const it = {
+                    group: "Чаты",
+                    title: c.name,
+                    sub: c.last_text || "Открыть переписку",
+                    ic: "chat",
+                    tint: c.unread ? "brand" : "blue",
+                    kw: `${c.name} ${c.last_text || ""}`,
+                    run: () => openChatFromPlugin(c.id, c.name),
+                };
+                if (q && match(it)) out.push(it);
+            }
+            for (const p of (cmdkPlugins || [])) {
+                const it = {
+                    group: "Плагины",
+                    title: p.name,
+                    sub: `v${p.version || "?"}${p.enabled ? " · включён" : " · выключен"}`,
+                    ic: "puzzle",
+                    tint: p.enabled ? "violet" : "gray",
+                    kw: `${p.name} ${p.description || ""} ${Object.keys(p.commands || {}).join(" ")}`,
+                    run: () => push({ type: "plugin", uuid: p.uuid }),
+                };
+                if (q && match(it)) out.push(it);
+            }
+            if (q.length >= 2) {
+                out.push({
+                    group: "Поиск",
+                    title: `Найти заказ «${rawQ.trim()}»`,
+                    sub: "Перейти в «Заказы» с этим фильтром",
+                    ic: "search",
+                    tint: "amber",
+                    run: () => { ordersQuery = rawQ.trim(); if (currentTab === "orders" && !stack.length) render(); else setTab("orders"); },
+                });
+            }
+            return out.slice(0, 18);
+        };
+
+        const renderList = () => {
+            items = buildItems(inp.value);
+            if (activeIdx >= items.length) activeIdx = Math.max(0, items.length - 1);
+            if (!items.length) {
+                listEl.innerHTML = `<div class="cmdk-empty">Ничего не нашлось — попробуйте другое слово</div>`;
+                return;
+            }
+            let lastG = "";
+            listEl.innerHTML = items.map((it, idx) => {
+                const g = it.group !== lastG ? `<div class="cmdk-grp">${esc(it.group)}</div>` : "";
+                lastG = it.group;
+                return `${g}<button type="button" class="cmdk-item ${idx === activeIdx ? "act" : ""}" data-ci="${idx}">
+                    <span class="ic tint-${it.tint || "blue"}">${icon(it.ic || "sparkle")}</span>
+                    <span class="cmdk-b"><span class="cmdk-t">${esc(it.title)}</span><span class="cmdk-s">${esc(it.sub || "")}</span></span>
+                </button>`;
+            }).join("");
+            listEl.querySelectorAll("[data-ci]").forEach((b) => {
+                b.addEventListener("mouseenter", () => {
+                    activeIdx = +b.dataset.ci;
+                    listEl.querySelectorAll(".cmdk-item").forEach((n) => n.classList.toggle("act", +n.dataset.ci === activeIdx));
+                });
+                b.addEventListener("click", () => runIdx(+b.dataset.ci));
+            });
+        };
+
+        const runIdx = (idx) => {
+            const it = items[idx];
+            if (!it) return;
+            haptic("light");
+            closeCommandPalette();
+            it.run();
+        };
+
+        inp.addEventListener("input", () => { activeIdx = 0; renderList(); });
+        inp.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") { e.preventDefault(); closeCommandPalette(); return; }
+            if (e.key === "ArrowDown") { e.preventDefault(); if (items.length) { activeIdx = (activeIdx + 1) % items.length; renderList(); listEl.querySelector(".cmdk-item.act")?.scrollIntoView({ block: "nearest" }); } return; }
+            if (e.key === "ArrowUp") { e.preventDefault(); if (items.length) { activeIdx = (activeIdx - 1 + items.length) % items.length; renderList(); listEl.querySelector(".cmdk-item.act")?.scrollIntoView({ block: "nearest" }); } return; }
+            if (e.key === "Enter") { e.preventDefault(); runIdx(activeIdx); }
+        });
+        wrap.addEventListener("click", (e) => { if (e.target === wrap) closeCommandPalette(); });
+        renderList();
+        setTimeout(() => inp.focus(), 20);
+        if (!cmdkPlugins) {
+            api("/api/plugins").then((r) => { cmdkPlugins = r.plugins || []; if (cmdkOpen && inp.value.trim()) renderList(); }).catch(() => {});
+        }
+    }
+    document.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && String(e.key || "").toLowerCase() === "k") {
+            e.preventDefault();
+            openCommandPalette();
+        } else if (e.key === "Escape" && cmdkOpen) {
+            e.preventDefault();
+            closeCommandPalette();
+        }
+    });
+
     async function pollPulse(forceSoft = false) {
         if (!booted || document.hidden || pulseBusy) return;
         pulseBusy = true;
@@ -2322,6 +2573,10 @@
         pulseBusy = false;
         const old = pulseV;
         pulseV = d.v;
+        if (old && d.v) {
+            if (d.v.orders > old.orders) triggerClientAlert("order", "Новый заказ на FunPay", "Поступил новый заказ — нажмите, чтобы открыть", "orders");
+            else if (d.v.chats > old.chats) triggerClientAlert("chat", "Новое сообщение в чате", "Покупатель написал в чат на FunPay", "chats");
+        }
         const scr = stack.length ? stack[stack.length - 1].type : currentTab;
         if (old && d.v.chats !== old.chats && scr !== "chats" && scr !== "chat") loadChats().catch(() => {});
         if (scr === "lots" && lotsSel) return;   // идёт выбор лотов галочками — не мешаем
@@ -2563,10 +2818,53 @@
         }
     }
 
+    // ---------- Предпросмотр шаблонов и автоответов ----------
+    const TPL_DEMO_VARS = {
+        "$username": "Alexey_GG",
+        "$chat_name": "Alexey_GG",
+        "$order_id": "#S94K2P1Q",
+        "$order_title": "Telegram Stars · 500 звёзд",
+        "$order_desc": "Telegram Stars · 500 звёзд · Мгновенно",
+        "$order_desc_and_params": "Telegram Stars · 500 звёзд, По username",
+        "$order_desc_or_lot_title": "Telegram Stars · 500 звёзд",
+        "$order_link": "https://funpay.com/orders/S94K2P1Q/",
+        "$game": "Telegram",
+        "$category": "Звёзды",
+        "$category_fullname": "Telegram · Звёзды",
+        "$product": "KEY-7A9B-4C2D-8E1F",
+        "$date": "17.12.2026",
+        "$date_text": "17 декабря",
+        "$full_date_text": "17 декабря 2026 года",
+        "$time": "13:35",
+        "$full_time": "13:35:12",
+        "$message_text": "Здравствуйте, подскажите по заказу",
+        "$sleep": "",
+    };
+    function renderTplPreviewText(raw, buyerName = "") {
+        let out = String(raw || "");
+        if (!out.trim()) return "";
+        const map = { ...TPL_DEMO_VARS };
+        if (buyerName) { map.$username = buyerName; map.$chat_name = buyerName; }
+        for (const [k, v] of Object.entries(map)) {
+            if (out.includes(k)) out = out.split(k).join(v);
+        }
+        out = out.replace(/\$photo=\d+/g, "[📷 Изображение]");
+        return out.trim();
+    }
+    function tplPreviewHtml(raw, buyerName = "") {
+        const text = renderTplPreviewText(raw, buyerName);
+        const len = String(raw || "").length;
+        return `<div class="tpl-prev-head"><span>Предпросмотр — как увидит покупатель</span><span class="muted tnum">${len} симв.</span></div>
+            <div class="tpl-prev-stage">
+                <div class="msg mine"><div class="bubble">${text ? `<div class="msg-text">${chatText(text)}</div>` : `<div class="msg-text muted">Начните вводить текст — здесь появится живой предпросмотр…</div>`}<div class="msg-meta"><span class="msg-badge">бот</span><span>13:35</span></div></div></div>
+            </div>`;
+    }
+
     async function openTemplates(name, onPick, onChanged) {
         const head = `<div class="head"><div class="ic tint-blue">${icon("layers")}</div><div style="flex:1;min-width:0"><div class="title">Шаблоны ответов</div><div class="sub">Общие с ботом Cardinal · $username — ник покупателя</div></div></div>`;
         const sh = openSheet(`<div class="detail" id="tpl">${head}${sk(58)}${sk(58)}</div>`);
         const box = sh.querySelector("#tpl");
+        const quickVars = [["$username", "ник покупателя"], ["$date", "дата"], ["$time", "время"]];
         const draw = (items) => {
             chatTemplatesCache = items;
             if (onChanged) onChanged(items);
@@ -2575,8 +2873,12 @@
                     <div class="item clickable" data-pick="${i}" role="button"><div class="body"><div class="tpl-text">${esc(t)}</div></div>
                     <button class="tpl-del" data-del="${i}" title="Удалить шаблон">${icon("trash")}</button></div>`).join("")}</div>`
                 : `<div class="empty-sm">Шаблонов пока нет. Добавьте первый ниже — он появится и над полем ввода.</div>`)
-                + `<div class="tpl-add"><textarea id="tpl-new" maxlength="2000" placeholder="Новый шаблон, например: Здравствуйте, $username! Сейчас всё проверю."></textarea>
-                    <button class="btn-sm primary" id="tpl-save">${icon("check")}<span>Добавить шаблон</span></button></div>`;
+                + `<div class="tpl-add">
+                    <textarea id="tpl-new" maxlength="2000" placeholder="Новый шаблон, например: Здравствуйте, $username! Сейчас всё проверю."></textarea>
+                    <div class="vars">${quickVars.map(([v, d]) => `<button type="button" class="var" data-tpl-ins="${esc(v)}"><code>${esc(v)}</code><span>${esc(d)}</span></button>`).join("")}</div>
+                    <div class="tpl-preview" id="tpl-new-prev">${tplPreviewHtml("", name)}</div>
+                    <button class="btn-sm primary" id="tpl-save">${icon("check")}<span>Добавить шаблон</span></button>
+                </div>`;
             box.querySelectorAll("[data-pick]").forEach((el) => el.addEventListener("click", (e) => {
                 if (e.target.closest("[data-del]")) return;
                 haptic("light");
@@ -2588,9 +2890,22 @@
                 try { draw((await api("/api/chats/templates", { method: "POST", body: { action: "delete", index: +el.dataset.del } })).templates); toast("Шаблон удалён"); }
                 catch (err) { toast(err.message, "err"); }
             }));
+            const ta = box.querySelector("#tpl-new");
+            const prev = box.querySelector("#tpl-new-prev");
+            const syncPrev = () => { if (prev && ta) prev.innerHTML = tplPreviewHtml(ta.value, name); };
+            if (ta) ta.addEventListener("input", syncPrev);
+            box.querySelectorAll("[data-tpl-ins]").forEach((b) => b.addEventListener("click", () => {
+                if (!ta) return;
+                const v = b.dataset.tplIns;
+                const s = ta.selectionStart ?? ta.value.length, e = ta.selectionEnd ?? ta.value.length;
+                ta.setRangeText(v, s, e, "end");
+                ta.focus();
+                haptic("light");
+                syncPrev();
+            }));
             const save = box.querySelector("#tpl-save");
             if (save) save.addEventListener("click", async () => {
-                const text = box.querySelector("#tpl-new").value;
+                const text = ta ? ta.value : "";
                 try { draw((await api("/api/chats/templates", { method: "POST", body: { action: "add", text } })).templates); toast("Шаблон добавлен"); }
                 catch (err) { toast(err.message, "err"); }
             });
@@ -4027,11 +4342,16 @@
             return `<div class="grp">${sectionHead(title)}<div class="list">${matched.map((r) => r.html).join("")}</div></div>`;
         };
 
+        const alertSub = () => `${getSoundOn() ? "Звук вкл" : "Звук выкл"} · ${getPushOn() ? "Push вкл" : "Push выкл"}`;
         const staticBlocks = {
             tg: [
                 {
                     kw: "уведомления telegram телеграм заказы сообщения отзывы звук",
                     html: `<button class="item clickable" id="open-notif"><div class="ic tint-blue">${icon("tg")}</div><div class="body"><div class="t">Уведомления в Telegram</div><div class="s">Что присылать: заказы, сообщения, отзывы…</div></div><div class="chev">${icon("chevron")}</div></button>`,
+                },
+                {
+                    kw: "звук уведомления браузер push оповещения сигнал",
+                    html: `<button class="item clickable" id="open-alerts"><div class="ic tint-teal">${icon("bell")}</div><div class="body"><div class="t">Звук и уведомления в браузере</div><div class="s" id="al-sub">${alertSub()}</div></div><div class="chev">${icon("chevron")}</div></button>`,
                 },
             ],
             plus: [
@@ -4048,6 +4368,10 @@
                 {
                     kw: "резервная копия бэкап backup восстановить сохранить файл",
                     html: `<button class="item clickable" id="open-backup"><div class="ic tint-green">${icon("shield")}</div><div class="body"><div class="t">Резервная копия</div><div class="s">Сохранить всё одним файлом или восстановить</div></div><div class="chev">${icon("chevron")}</div></button>`,
+                },
+                {
+                    kw: "живые логи консоль ошибки debug warn log скачать",
+                    html: `<button class="item clickable" id="open-logs"><div class="ic tint-red">${icon("file")}</div><div class="body"><div class="t">Живые логи Cardinal</div><div class="s">Поток событий, ошибки и поиск по логу</div></div><div class="chev">${icon("chevron")}</div></button>`,
                 },
                 {
                     kw: "журнал действий аудит история изменений логи",
@@ -4234,9 +4558,11 @@
             }));
 
             const onNotif = $("open-notif"); if (onNotif) onNotif.addEventListener("click", openNotifications);
+            const onAlerts = $("open-alerts"); if (onAlerts) onAlerts.addEventListener("click", () => openAlertSettings(() => { const s = $("al-sub"); if (s) s.textContent = alertSub(); }));
             const onUpd = $("open-update"); if (onUpd) onUpd.addEventListener("click", updateSheet);
             const onRes = $("open-restart"); if (onRes) onRes.addEventListener("click", restartSheet);
             const onBak = $("open-backup"); if (onBak) onBak.addEventListener("click", backupSheet);
+            const onLogs = $("open-logs"); if (onLogs) onLogs.addEventListener("click", () => { haptic(); push({ type: "logs" }); });
             const onAud = $("open-audit"); if (onAud) onAud.addEventListener("click", () => { haptic(); push({ type: "audit" }); });
             const onBl = $("open-bl"); if (onBl) onBl.addEventListener("click", () => { haptic(); push({ type: "blacklist" }); });
             const sb = $("set-browser"); if (sb) sb.addEventListener("click", openInBrowser);
@@ -4298,6 +4624,7 @@
             if (f.type === "button") {
                 return `<div class="field"><button class="btn secondary" type="button" data-action="${esc(f.action)}">${icon("send")}${esc(f.label)}</button></div>`;
             }
+            const isTextarea = !f.type || f.type === "text" || f.type === "textarea";
             const input = f.type === "number"
                 ? `<input type="number" inputmode="decimal" id="ed-${idx}" value="${esc(f.value)}" min="${f.min ?? 0}" step="any">`
                 : f.type === "time"
@@ -4305,7 +4632,8 @@
                 : f.type === "select"
                 ? `<select id="ed-${idx}">${(f.options || []).map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(f.value) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`
                 : `<textarea id="ed-${idx}" rows="6" placeholder="Например: Привет, $username! Спасибо, что написали.">${esc(f.value)}</textarea>`;
-            return `<div class="field"><label for="ed-${idx}">${esc(f.label)}</label>${input}${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ""}${vars ? `<div class="hint" style="margin-top:10px">Нажмите, чтобы вставить:</div>${vars}` : ""}</div>`;
+            const prev = isTextarea ? `<div class="tpl-preview" id="ed-prev-${idx}">${tplPreviewHtml(f.value)}</div>` : "";
+            return `<div class="field"><label for="ed-${idx}">${esc(f.label)}</label>${input}${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ""}${vars ? `<div class="hint" style="margin-top:10px">Нажмите, чтобы вставить переменную:</div>${vars}` : ""}${prev}</div>`;
         }).join("");
 
         const sh = openSheet(`
@@ -4337,6 +4665,15 @@
             finally { b.disabled = false; }
         }));
 
+        const syncEdPrev = (idx) => {
+            const ta = sh.querySelector(`#ed-${idx}`);
+            const pv = sh.querySelector(`#ed-prev-${idx}`);
+            if (ta && pv) pv.innerHTML = tplPreviewHtml(ta.value);
+        };
+        item.fields.forEach((f, idx) => {
+            const ta = sh.querySelector(`#ed-${idx}`);
+            if (ta && sh.querySelector(`#ed-prev-${idx}`)) ta.addEventListener("input", () => syncEdPrev(idx));
+        });
         sh.querySelectorAll("[data-ins]").forEach((b) => b.addEventListener("click", () => {
             const ta = sh.querySelector(`#${b.dataset.target}`);
             const v = b.dataset.ins;
@@ -4344,6 +4681,7 @@
             ta.setRangeText(v, start, end, "end");
             ta.focus();
             haptic("light");
+            syncEdPrev(b.dataset.target.replace("ed-", ""));
         }));
 
         sh.querySelector("#ed-save").addEventListener("click", async (e) => {
@@ -5011,6 +5349,114 @@
         $view.querySelectorAll("[data-ak]").forEach((b) => b.addEventListener("click", () => { auditKind = b.dataset.ak; screen.keep = true; renderAudit(screen, alive); }));
         let qt;
         $("au-q").addEventListener("input", (e) => { clearTimeout(qt); qt = setTimeout(() => { auditQ = e.target.value; screen.keep = true; renderAudit(screen, alive).then(() => { const i = $("au-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 350); });
+    }
+
+    // ---------- Живые логи Cardinal ----------
+    let logLevel = "", logQ = "", logLive = true;
+    async function renderLogs(screen, alive) {
+        const right = () => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="btn-sm ${logLive ? "primary" : ""}" id="lg-live">${icon("sparkle")}<span>${logLive ? "Живой поток" : "Пауза"}</span></button>
+            <button type="button" class="btn-sm" id="lg-copy" title="Скопировать видимые строки">${icon("layers")}<span>Копировать</span></button>
+            <button type="button" class="btn-sm" id="lg-dl" title="Скачать очищенный лог">${icon("upload")}<span>Скачать</span></button>
+        </div>`;
+        const head = (sub = "logs/log.log · секреты и токены скрыты автоматически") => backLink() + pageHead("Живые логи Cardinal", sub, right());
+        if (!screen.keep) paint(head() + sk(44) + sk(420));
+
+        let lastEntries = [];
+        const fetchLogs = () => api(`/api/logs?level=${encodeURIComponent(logLevel)}&q=${encodeURIComponent(logQ)}&limit=300`);
+        let d;
+        try { d = await fetchLogs(); }
+        catch (e) { if (alive()) paint(head() + errorBox(e)); return; }
+        if (!alive()) return;
+        screen.keep = false;
+        lastEntries = d.entries || [];
+
+        const fmtSize = (b) => b >= 1048576 ? `${(b / 1048576).toFixed(1)} МБ` : `${Math.max(1, Math.round(b / 1024))} КБ`;
+        const LVL_LBL = { E: "ERR", W: "WARN", I: "INFO", D: "DBG" };
+        const chipsHtml = (c) => {
+            const list = [["", "Все", c[""] || 0], ["E", "Ошибки", c.E || 0], ["W", "Предупреждения", c.W || 0], ["I", "Инфо", c.I || 0], ["D", "Отладка", c.D || 0]];
+            return list.map(([v, l, n]) => `<button type="button" class="chip ${v === logLevel ? "active" : ""}" data-ll="${v}">${l}<span class="n">${n}</span></button>`).join("");
+        };
+        const rowsHtml = (entries) => entries.length
+            ? `<div class="log-console">${entries.map((e) => `<div class="log-row lvl-${esc(e.lvl)}">
+                <span class="log-lvl ${esc(e.lvl)}">${LVL_LBL[e.lvl] || esc(e.lvl)}</span>
+                <span class="log-ts tnum">${esc(e.ts)}</span>
+                <span class="log-src">${esc(e.src)}</span>
+                <span class="log-msg">${esc(e.msg)}</span>
+            </div>`).join("")}</div>`
+            : emptyBox("file", "Записей нет", logQ || logLevel ? "Попробуйте изменить фильтр или поиск" : "Файл лога пока пуст.");
+
+        paint(`${head(`logs/log.log · ${fmtSize(d.size || 0)} · секреты скрыты автоматически`)}
+            <div class="toolbar">
+                <label class="search">${icon("search")}<input id="lg-q" type="search" placeholder="Поиск по тексту, файлу или времени…" value="${esc(logQ)}" autocomplete="off"></label>
+                <div class="chips" id="lg-chips">${chipsHtml(d.counts || {})}</div>
+            </div>
+            <div id="lg-body">${rowsHtml(lastEntries)}</div>`);
+
+        const bindChips = () => {
+            $view.querySelectorAll("[data-ll]").forEach((b) => b.addEventListener("click", () => {
+                logLevel = b.dataset.ll;
+                haptic("light");
+                screen.keep = true;
+                renderLogs(screen, alive);
+            }));
+        };
+        bindChips();
+
+        let qt;
+        $("lg-q").addEventListener("input", (e) => {
+            clearTimeout(qt);
+            qt = setTimeout(() => {
+                logQ = e.target.value;
+                screen.keep = true;
+                renderLogs(screen, alive).then(() => {
+                    const i = $("lg-q");
+                    if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+                });
+            }, 320);
+        });
+        $("lg-live").addEventListener("click", () => {
+            logLive = !logLive;
+            haptic("light");
+            const b = $("lg-live");
+            if (b) { b.classList.toggle("primary", logLive); b.querySelector("span").textContent = logLive ? "Живой поток" : "Пауза"; }
+            toast(logLive ? "Автообновление логов включено" : "Автообновление на паузе");
+        });
+        $("lg-copy").addEventListener("click", async () => {
+            const text = [...lastEntries].reverse().map((e) => `[${e.ts}][${e.src}] ${e.lvl}: ${e.msg}`).join("\n");
+            if (!text) { toast("Нечего копировать", "err"); return; }
+            try { await navigator.clipboard.writeText(text); toast(`Скопировано строк: ${lastEntries.length}`); }
+            catch (e) { toast("Не удалось скопировать в буфер", "err"); }
+        });
+        $("lg-dl").addEventListener("click", async () => {
+            try {
+                const r = await api(`/api/logs?level=${encodeURIComponent(logLevel)}&q=${encodeURIComponent(logQ)}&limit=1500&raw=1`);
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(new Blob([r.raw || ""], { type: "text/plain;charset=utf-8" }));
+                a.download = `cardinal-log-${new Date().toISOString().slice(0, 10)}.log`;
+                document.body.append(a); a.click(); a.remove();
+                setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+                toast("Лог сохранён (секреты скрыты)");
+            } catch (err) { toast(err.message, "err"); }
+        });
+
+        let busy = false;
+        const tid = setInterval(async () => {
+            if (!alive()) return clearInterval(tid);
+            if (!logLive || document.hidden || busy || navigator.onLine === false) return;
+            const sel = window.getSelection && String(window.getSelection());
+            if (sel && sel.length) return;
+            busy = true;
+            try {
+                const fresh = await fetchLogs();
+                if (!alive()) return;
+                lastEntries = fresh.entries || [];
+                const bodyEl = $("lg-body"), chipsEl = $("lg-chips");
+                if (bodyEl) bodyEl.innerHTML = rowsHtml(lastEntries);
+                if (chipsEl) { chipsEl.innerHTML = chipsHtml(fresh.counts || {}); bindChips(); }
+            } catch (e) {} finally { busy = false; }
+        }, 2500);
+        chatTimers.push(tid);
     }
 
     // ---------- Лоты ----------

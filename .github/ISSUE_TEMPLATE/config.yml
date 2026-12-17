@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Магазин плагинов (@sqeyeshopbot)
+    url: https://t.me/sqeyeshopbot
+    about: Готовые плагины с Aero-интерфейсом для Cardinal Plus (Steam Guard Sender, Sqeye Stars, Gifts, Premium, Rent, AutoSMM)
+  - name: Оригинальный FunPay Cardinal
+    url: https://github.com/sidor0912/FunPayCardinal
+    about: Репозиторий оригинального FunPay Cardinal (автор — sidor0912)

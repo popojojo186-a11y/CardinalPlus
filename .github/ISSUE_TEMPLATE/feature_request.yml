@@ -1,0 +1,26 @@
+name: Предложить идею
+description: Новая функция, улучшение дизайна или удобная настройка для Cardinal Plus
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Что вы хотите добавить?
+      placeholder: Опишите идею и какую задачу продавца она решает.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: К какому разделу относится
+      options:
+        - Главная / Дизайн / Темы
+        - Заказы / Статистика
+        - Чаты / Шаблоны
+        - Лоты / Склад автовыдачи
+        - Плагины
+        - Настройки / Автоматизация
+        - Другое
+    validations:
+      required: true
