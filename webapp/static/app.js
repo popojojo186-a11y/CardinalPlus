@@ -1893,8 +1893,7 @@
 
         const all = d.plugins || [];
         const headRight = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <button type="button" class="btn-sm" id="pl-check-upd" title="Проверить обновления в SqeyeShop">${icon("refresh")}<span>${desk ? "Проверить обновления" : "Обновления"}</span></button>
-            <button type="button" class="icon-btn" id="pl-upd-cfg" title="Источник обновлений SqeyeShop" aria-label="Настройки обновлений">${icon("sliders")}</button>
+            ${all.length ? `<button type="button" class="btn-sm" id="pl-check-upd" title="Проверить обновления в SqeyeShop">${icon("refresh")}<span>${desk ? "Проверить обновления" : "Обновления"}</span></button>` : ""}
             ${installBtn(!desk)}
             <button class="icon-btn" id="pl-reload" title="Обновить список" aria-label="Обновить">${icon("refresh")}</button></div>`;
 
@@ -2084,7 +2083,20 @@
             try { await runPluginCheckUpdates(() => { if (alive()) { renderUpdBanner(); drawAll(); } }); }
             finally { if (btn) btn.disabled = false; }
         });
-        $("pl-upd-cfg").addEventListener("click", () => openPluginUpdatesSheet(() => runPluginCheckUpdates(() => { if (alive()) { renderUpdBanner(); drawAll(); } })));
+        const devTitle = document.querySelector(".page-head h1");
+        if (devTitle) {
+            let devClicks = 0, devTimer = null;
+            devTitle.addEventListener("click", () => {
+                devClicks++;
+                clearTimeout(devTimer);
+                if (devClicks >= 5) {
+                    devClicks = 0;
+                    openPluginUpdatesSheet(() => runPluginCheckUpdates(() => { if (alive()) { renderUpdBanner(); drawAll(); } }));
+                } else {
+                    devTimer = setTimeout(() => { devClicks = 0; }, 2500);
+                }
+            });
+        }
         if ($("pl-restart-all")) $("pl-restart-all").addEventListener("click", () => restartSheet());
         api("/api/plugins/updates").then((r) => {
             if (!alive() || !r) return;

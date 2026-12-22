@@ -285,7 +285,7 @@ svg.i { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor;
 .field + .field::before { content: ""; position: absolute; top: 0; left: 14px; right: 0; border-top: 1px solid var(--line); }
 .field label { display: block; font-weight: 580; margin-bottom: 8px; letter-spacing: -.01em; }
 .field .hint { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
-.field input[type=text], .field input[type=number], .field textarea, .field select {
+.field input[type=text], .field input[type=number], .field input[type=url], .field input[type=password], .field textarea, .field select {
     width: 100%; font: inherit; color: var(--text); background: var(--surface-2);
     border: 1.5px solid transparent; border-radius: var(--r-sm); padding: 11px 12px; outline: none; transition: border-color .2s;
     -webkit-appearance: none; appearance: none;
@@ -1942,6 +1942,8 @@ svg.i.flip-v { transform: scaleY(-1); }
 [data-design="aero"] .search { border: 1px solid var(--line); }
 [data-design="aero"] .field input[type=text],
 [data-design="aero"] .field input[type=number],
+[data-design="aero"] .field input[type=url],
+[data-design="aero"] .field input[type=password],
 [data-design="aero"] .field textarea,
 [data-design="aero"] .field select { border: 1px solid var(--line); }
 [data-design="aero"] .field input:focus,
