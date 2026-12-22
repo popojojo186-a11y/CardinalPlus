@@ -1656,6 +1656,54 @@ class WebApp:
             items.sort(key=lambda x: (not x["pinned"], not x["has_ui"], x["name"].lower()))
             return {"plugins": items}
 
+        @self.route("GET", "/api/plugins/updates")
+        def plugin_updates_get(user, m, q, body):
+            from webapp import plugin_updater
+            if str(q.get("refresh") or "") in ("1", "true", "yes"):
+                try:
+                    return plugin_updater.check_updates(crd, force=True)
+                except plugin_updater.UpdateError as e:
+                    return {**plugin_updater.cached_updates(), "error": str(e)}
+            return plugin_updater.cached_updates()
+
+        @self.route("POST", "/api/plugins/updates/check")
+        def plugin_updates_check(user, m, q, body):
+            from webapp import plugin_updater
+            try:
+                return plugin_updater.check_updates(crd, force=True)
+            except plugin_updater.UpdateError as e:
+                raise ApiError(str(e), 400)
+
+        @self.route("POST", "/api/plugins/updates/apply")
+        def plugin_updates_apply(user, m, q, body):
+            from webapp import plugin_updater
+            try:
+                if body.get("all"):
+                    return plugin_updater.apply_all(crd, body.get("uuids"))
+                uid = str(body.get("uuid") or "").strip()
+                if not uid:
+                    raise ApiError("Не указан UUID плагина.", 400)
+                res = plugin_updater.apply_update(crd, uid)
+                logger.info(f"Mini App: {user['id']} обновил плагин {res.get('name')} из SqeyeShop")
+                if res.get("loaded") and res.get("uuid") in crd.plugins:
+                    res["plugin"] = self._plugin_entry(res["uuid"], crd.plugins[res["uuid"]])
+                return res
+            except plugin_updater.UpdateError as e:
+                raise ApiError(str(e), 400)
+
+        @self.route("GET", "/api/plugins/updates/settings")
+        def plugin_updates_settings_get(user, m, q, body):
+            from webapp import plugin_updater
+            return plugin_updater.get_settings()
+
+        @self.route("POST", "/api/plugins/updates/settings")
+        def plugin_updates_settings_set(user, m, q, body):
+            from webapp import plugin_updater
+            try:
+                return plugin_updater.save_settings(body)
+            except plugin_updater.UpdateError as e:
+                raise ApiError(str(e), 400)
+
         @self.route("POST", "/api/plugins/inspect")
         def plugin_inspect(user, m, q, body):
             from webapp import plugin_installer

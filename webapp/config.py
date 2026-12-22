@@ -17,6 +17,10 @@ DEFAULTS = {
     # Свой адрес (https://my.domain.com). Если указан, туннель не запускается.
     "public_url": "",
     "menu_button_text": "Cardinal+",
+    # 1-клик обновления плагинов из SqeyeShop (без секретов магазина в коде).
+    "sqeye_update_url": "",
+    "sqeye_beacon_url": "",
+    "sqeye_dev_key": "",
 }
 
 

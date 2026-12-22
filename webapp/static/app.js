@@ -1810,6 +1810,80 @@
         (p.license && !p.license.ok)
     );
 
+    let pluginUpdates = {};
+    let pluginUpdSettings = null;
+    let pluginUpdBusy = false;
+
+    async function openPluginUpdatesSheet(onSaved) {
+        let st = pluginUpdSettings || {};
+        try { st = await api("/api/plugins/updates/settings"); pluginUpdSettings = st; } catch (e) {}
+        const sh = openSheet(`<div class="detail">
+            <div class="head"><div style="flex:1;min-width:0"><div class="title">Обновления из SqeyeShop</div><div class="sub">Безопасные 1-клик обновления по вашей лицензии</div></div></div>
+            <div class="list">
+                <div class="field"><label for="pu-url">Адрес SqeyeShop (если постоянный домен)</label>
+                    <input type="url" id="pu-url" value="${esc(st.sqeye_update_url || "")}" placeholder="https://shop.example.com" autocomplete="off">
+                    <div class="hint">Если задан — используется он, а маяк ниже игнорируется.</div></div>
+                <div class="field"><label for="pu-beacon">Ссылка на маяк (GitHub Gist Raw JSON)</label>
+                    <input type="url" id="pu-beacon" value="${esc(st.sqeye_beacon_url || "")}" placeholder="${esc(st.effective_beacon_url || "https://gist.githubusercontent.com/.../raw/sqeyeshop_endpoint.json")}" autocomplete="off">
+                    <div class="hint">Нужно, если SqeyeShop запущен на ПК через Cloudflare-туннель.</div></div>
+                <div class="field"><label for="pu-dk">Dev-ключ разработчика (необязательно)</label>
+                    <input type="password" id="pu-dk" value="" placeholder="${st.dev_key_set ? `сохранён (${esc(st.dev_key_masked)}) — пусто, чтобы не менять` : "только для копий разработчика без лицензии"}" autocomplete="off">
+                    ${st.dev_key_set ? `<div class="hint"><label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="pu-dk-clr"> Удалить сохранённый Dev-ключ</label></div>` : ""}</div>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:14px">
+                <button type="button" class="btn secondary" id="pu-cancel" style="flex:1">Отмена</button>
+                <button type="button" class="btn" id="pu-save" style="flex:2">Сохранить и проверить</button>
+            </div></div>`);
+        sh.querySelector("#pu-cancel").addEventListener("click", closeSheet);
+        sh.querySelector("#pu-save").addEventListener("click", async (e) => {
+            const btn = e.currentTarget; btn.disabled = true;
+            try {
+                const payload = {
+                    sqeye_update_url: sh.querySelector("#pu-url").value.trim(),
+                    sqeye_beacon_url: sh.querySelector("#pu-beacon").value.trim(),
+                    sqeye_dev_key: sh.querySelector("#pu-dk").value.trim(),
+                };
+                const clr = sh.querySelector("#pu-dk-clr");
+                if (clr && clr.checked) payload.clear_dev_key = true;
+                pluginUpdSettings = await api("/api/plugins/updates/settings", { method: "POST", body: payload });
+                closeSheet();
+                toast("Настройки обновлений сохранены");
+                if (onSaved) onSaved();
+            } catch (err) { toast(err.message, "err"); notify("error"); btn.disabled = false; }
+        });
+    }
+
+    async function runPluginCheckUpdates(onDone, silent = false) {
+        if (pluginUpdBusy) return;
+        pluginUpdBusy = true;
+        try {
+            const r = await api("/api/plugins/updates/check", { method: "POST", body: {} });
+            pluginUpdates = r.updates || {};
+            pluginUpdSettings = r.settings || pluginUpdSettings;
+            const cnt = Object.values(pluginUpdates).filter((u) => u && u.available).length;
+            if (!silent) toast(cnt ? `Найдено обновлений: ${cnt}` : "У вас установлены свежие версии");
+            if (onDone) onDone();
+        } catch (e) {
+            if (!silent) { toast(e.message, "err"); notify("error"); }
+        } finally {
+            pluginUpdBusy = false;
+        }
+    }
+
+    async function runApplyPluginUpdate(uuid, name, btn) {
+        if (btn) btn.disabled = true;
+        try {
+            const r = await api("/api/plugins/updates/apply", { method: "POST", body: { uuid } });
+            if (pluginUpdates[uuid]) pluginUpdates[uuid] = { ...pluginUpdates[uuid], available: false };
+            notify("success");
+            toast(r.restart ? `«${r.name || name}» v${r.version} установлен — нужен перезапуск Cardinal` : `«${r.name || name}» обновлён до v${r.version}`);
+            render(true);
+        } catch (e) {
+            toast(e.message, "err"); notify("error");
+            if (btn) btn.disabled = false;
+        }
+    }
+
     async function renderPlugins(_, alive) {
         const desk = isDesktop();
         paint(pageHead("Плагины") + `<div class="pl-stats">${sk(82, 0).repeat(desk ? 4 : 2)}</div>` + `<div class="p-grid">${sk(176, 0).repeat(desk ? 3 : 2)}</div>`);
@@ -1818,7 +1892,9 @@
         if (!alive()) return;
 
         const all = d.plugins || [];
-        const headRight = `<div style="display:flex;gap:8px;align-items:center">
+        const headRight = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="btn-sm" id="pl-check-upd" title="Проверить обновления в SqeyeShop">${icon("refresh")}<span>${desk ? "Проверить обновления" : "Обновления"}</span></button>
+            <button type="button" class="icon-btn" id="pl-upd-cfg" title="Источник обновлений SqeyeShop" aria-label="Настройки обновлений">${icon("sliders")}</button>
             ${installBtn(!desk)}
             <button class="icon-btn" id="pl-reload" title="Обновить список" aria-label="Обновить">${icon("refresh")}</button></div>`;
 
@@ -1847,6 +1923,7 @@
         </select>`;
 
         paint(`${pageHead("Плагины", sub, headRight)}
+            <div id="pl-upd-banner"></div>
             ${pendingBanner}
             <div class="pl-stats" id="pl-stats"></div>
             <div class="${desk ? "toolbar pl-toolbar" : "pl-m-tools"}">
@@ -1862,6 +1939,8 @@
             const cmdRow = cmds.length ? `<div class="p-cmds">${cmds.slice(0, 3).map((c) => `<span>/${esc(c)}</span>`).join("")}${cmds.length > 3 ? `<span>+${cmds.length - 3}</span>` : ""}</div>` : "";
             const cap = p.has_page ? "Веб-панель" : p.has_ui ? "Настройки здесь" : p.has_tg_settings ? "Настройки в боте" : "Без настроек";
             const att = pluginNeedsAttention(p);
+            const upd = pluginUpdates[p.uuid];
+            const updBadge = upd && upd.available ? `<span class="badge closed plain">→ v${esc(upd.version)}</span>` : (upd && upd.revoked ? `<span class="badge refunded plain">обновления отозваны</span>` : "");
             return `<div class="p-card ${p.enabled ? "" : "off"}${att ? " att" : ""}" data-uuid="${esc(p.uuid)}" role="button">
                 <div class="top">
                     <div class="p-icon ${p.enabled ? "on" : ""}">${esc(p.icon)}</div>
@@ -1873,18 +1952,43 @@
                 </div>
                 <div class="p-badges">
                     ${p.has_ui ? `<span class="badge ui plain">UI</span>` : ""}
-                    ${warnBadge(p)}${pendBadge(p)}${licBadge(p)}
+                    ${updBadge}${warnBadge(p)}${pendBadge(p)}${licBadge(p)}
                 </div>
                 <div class="desc">${esc(p.description || "Без описания")}</div>
                 ${cmdRow}
                 <div class="foot">
                     <span class="p-cap">${cap}</span>
                     <div class="p-foot-acts">
+                        ${upd && upd.available ? `<button type="button" class="p-mini-btn primary" data-stop data-papply="${esc(p.uuid)}" title="Обновить до v${esc(upd.version)} из SqeyeShop"><span>Обновить</span></button>` : ""}
                         <button type="button" class="p-mini-btn" data-stop data-pupd="${esc(p.uuid)}" title="Обновить из файла .py">${icon("upload")}<span>.py</span></button>
                         <span class="p-open">Открыть${icon("chevron")}</span>
                     </div>
                 </div>
             </div>`;
+        };
+
+        const renderUpdBanner = () => {
+            const box = $("pl-upd-banner");
+            if (!box) return;
+            const avail = all.filter((p) => pluginUpdates[p.uuid] && pluginUpdates[p.uuid].available);
+            if (!avail.length) { box.innerHTML = ""; return; }
+            box.innerHTML = `<div class="banner upd-banner" style="margin-bottom:14px">
+                <div class="ring">${icon("sparkle")}</div>
+                <div class="grow"><div class="t">Доступны обновления плагинов: ${avail.length}</div>
+                <div class="s">${esc(avail.map((p) => `${p.name} → v${pluginUpdates[p.uuid].version}`).join(", "))}</div></div>
+                <button type="button" class="btn-sm primary" id="pl-upd-all">${icon("refresh")}<span>Обновить все (${avail.length})</span></button></div>`;
+            const btnAll = $("pl-upd-all");
+            if (btnAll) btnAll.addEventListener("click", async (e) => {
+                const b = e.currentTarget; b.disabled = true;
+                try {
+                    const r = await api("/api/plugins/updates/apply", { method: "POST", body: { all: true, uuids: avail.map((x) => x.uuid) } });
+                    const okN = (r.updated || []).length, failN = (r.failed || []).length;
+                    if (okN) { notify("success"); toast(`Обновлено плагинов: ${okN}${failN ? `, ошибок: ${failN}` : ""}`); }
+                    else if (failN) { notify("error"); toast(`Ошибка обновления: ${r.failed[0].error}`, "err"); }
+                    (r.updated || []).forEach((u) => { if (pluginUpdates[u.uuid]) pluginUpdates[u.uuid] = { ...pluginUpdates[u.uuid], available: false }; });
+                    render(true);
+                } catch (err) { toast(err.message, "err"); notify("error"); b.disabled = false; }
+            });
         };
 
         const drawAll = () => {
@@ -1950,6 +2054,11 @@
                 haptic();
                 push({ type: "plugin", uuid: el.dataset.uuid });
             }));
+            wrap.querySelectorAll("[data-papply]").forEach((b) => b.addEventListener("click", (e) => {
+                e.stopPropagation();
+                const pl = all.find((x) => x.uuid === b.dataset.papply);
+                runApplyPluginUpdate(b.dataset.papply, pl ? pl.name : "", b);
+            }));
             wrap.querySelectorAll("[data-pupd]").forEach((b) => b.addEventListener("click", (e) => {
                 e.stopPropagation();
                 const pl = all.find((x) => x.uuid === b.dataset.pupd);
@@ -1963,13 +2072,30 @@
             }));
         };
 
+        renderUpdBanner();
         drawAll();
         bindInstall();
         bindShops();
         $("pl-q").addEventListener("input", (e) => { pluginsQuery = e.target.value; pluginsPage = 1; drawAll(); });
         $("pl-sort").addEventListener("change", (e) => { pluginsSort = e.target.value; pluginsPage = 1; drawAll(); });
         $("pl-reload").addEventListener("click", () => { haptic(); render(true); });
+        $("pl-check-upd").addEventListener("click", async (e) => {
+            const btn = e.currentTarget; btn.disabled = true;
+            try { await runPluginCheckUpdates(() => { if (alive()) { renderUpdBanner(); drawAll(); } }); }
+            finally { if (btn) btn.disabled = false; }
+        });
+        $("pl-upd-cfg").addEventListener("click", () => openPluginUpdatesSheet(() => runPluginCheckUpdates(() => { if (alive()) { renderUpdBanner(); drawAll(); } })));
         if ($("pl-restart-all")) $("pl-restart-all").addEventListener("click", () => restartSheet());
+        api("/api/plugins/updates").then((r) => {
+            if (!alive() || !r) return;
+            pluginUpdates = r.updates || {};
+            pluginUpdSettings = r.settings || null;
+            renderUpdBanner();
+            drawAll();
+            if (r.settings && r.settings.configured && (!r.checked_at || (Date.now() / 1000 - r.checked_at) > 600)) {
+                runPluginCheckUpdates(() => { if (alive()) { renderUpdBanner(); drawAll(); } }, true);
+            }
+        }).catch(() => {});
     }
 
     // ---------- Установка плагина из файла ----------
@@ -2242,14 +2368,33 @@
                     <button class="btn-sm" id="pl-update" title="Загрузить новую версию файла .py">${icon("upload")}<span>Обновить</span></button>
                     <button class="btn-sm danger-sm" id="pl-delete">${icon("trash")}<span>Удалить</span></button>
                 </div>
-                ${licBanner}${pending}${warnBox(p)}${tgOnly}
+                ${licBanner}${pending}<div id="pl-shop-upd-wrap"></div>${warnBox(p)}${tgOnly}
                 ${body || emptyBox("sliders", "Нет настроек в приложении", p.has_tg_settings ? "Настройки этого плагина открываются в боте" : "У этого плагина нет настроек")}
                 ${commands}`);
             $("pl-back").querySelector("svg").style.transform = "rotate(180deg)";
             $("pl-back").addEventListener("click", back);
         } else {
-            paint(hero + warnBox(p) + (p.page_first ? page + settings : settings + page) + commands);
+            paint(hero + `<div id="pl-shop-upd-wrap"></div>` + warnBox(p) + (p.page_first ? page + settings : settings + page) + commands);
         }
+
+        const renderDetailUpd = () => {
+            const w = $("pl-shop-upd-wrap");
+            const u = pluginUpdates[p.uuid];
+            if (!w || !u || !u.available) { if (w) w.innerHTML = ""; return; }
+            const cl = (u.changelog && u.changelog[0]) ? u.changelog[0] : "Доступна новая версия в SqeyeShop";
+            w.innerHTML = `<div class="banner upd-banner" style="margin-bottom:12px">
+                <div class="ring">${icon("sparkle")}</div>
+                <div class="grow"><div class="t">Доступно обновление v${esc(u.version)}</div><div class="s">${esc(cl)}</div></div>
+                <button type="button" class="btn-sm primary" id="pl-shop-upd">${icon("refresh")}<span>Обновить до v${esc(u.version)}</span></button></div>`;
+            const ub = $("pl-shop-upd");
+            if (ub) ub.addEventListener("click", (e) => runApplyPluginUpdate(p.uuid, p.name, e.currentTarget));
+        };
+        renderDetailUpd();
+        api("/api/plugins/updates").then((r) => {
+            if (!alive() || !r) return;
+            pluginUpdates = r.updates || {};
+            renderDetailUpd();
+        }).catch(() => {});
 
         $("pl-update").addEventListener("click", () => pickPyFile((f) => startInstall(f, p)));
         bindTgLinks($view);
