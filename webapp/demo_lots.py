@@ -75,8 +75,18 @@ class DemoAccount:
             fields["amount"] = str(l["amount"])
         methods = [PaymentMethod("Банковская карта", round(l["price"] * COMMISSION, 2), Currency.RUB, 0),
                    PaymentMethod("СБП", round(l["price"] * (COMMISSION - 0.02), 2), Currency.RUB, 1)]
-        calc = CalcResult(SubCategoryTypes.COMMON, sub.id, methods, l["price"], None, Currency.UNKNOWN, Currency.RUB)
+        calc = CalcResult(SubCategoryTypes.COMMON, sub.id, methods, l["price"],
+                          round(l["price"] * (COMMISSION - 0.02), 2), Currency.RUB, Currency.RUB)
         return LotFields(int(lot_id), fields, sub, Currency.RUB, calc, None)
+
+    def calc(self, subcategory_type, subcategory_id=None, game_id=None, price=1000):
+        p = float(price)
+        if p <= 0:
+            raise ValueError("price must be > 0")
+        methods = [PaymentMethod("Банковская карта", round(p * COMMISSION, 2), Currency.RUB, 0),
+                   PaymentMethod("СБП", round(p * (COMMISSION - 0.02), 2), Currency.RUB, 1)]
+        min_p = round(p * (COMMISSION - 0.02), 2)
+        return CalcResult(subcategory_type, int(subcategory_id or 0), methods, p, min_p, Currency.RUB, Currency.RUB)
 
     def save_lot(self, lot_fields, locale=None):
         time.sleep(DELAY)

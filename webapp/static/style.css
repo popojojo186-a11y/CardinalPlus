@@ -2750,3 +2750,135 @@ svg.i.flip-v { transform: scaleY(-1); }
     font-size: 11px; color: var(--muted); margin-top: 4px;
 }
 .hm-legend i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; }
+
+/* =========================================================
+   Связанный расчёт цен: Для вас ↔ Для покупателя
+   ========================================================= */
+.price-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px;
+}
+.price-pair-col { display: flex; flex-direction: column; min-width: 0; }
+.price-pair-col label {
+    font-size: 12.5px;
+    margin-bottom: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.price-calc-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--muted);
+    min-height: 20px;
+}
+.price-calc-meta.err { color: var(--red); }
+.price-calc-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-weight: 700;
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+.price-save-row { margin-top: 10px; }
+.price-save-row .btn { width: 100%; justify-content: center; }
+.bulk-you-sub {
+    display: block;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 2px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+@media (max-width: 390px) {
+    .price-pair { gap: 8px; }
+    .price-pair-col label { font-size: 11.5px; }
+}
+
+/* =========================================================
+   Пагинация списков
+   ========================================================= */
+.pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    margin-top: 10px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    font-size: 12.5px;
+    color: var(--muted);
+}
+.pg-btns, .pg-sizes {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+.pg-btn {
+    min-width: 32px;
+    height: 32px;
+    padding: 0 9px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--text-2);
+    font: inherit;
+    font-weight: 650;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background .15s, border-color .15s, color .15s;
+}
+.pg-btn:not([disabled]):hover {
+    border-color: color-mix(in srgb, var(--brand) 45%, transparent);
+    color: var(--text);
+}
+.pg-btn.on {
+    background: var(--brand-soft);
+    color: var(--brand);
+    border-color: color-mix(in srgb, var(--brand) 40%, transparent);
+}
+.pg-btn[disabled] {
+    opacity: .4;
+    cursor: default;
+}
+.pg-dots {
+    padding: 0 4px;
+    color: var(--muted);
+    user-select: none;
+}
+.pg-sizes .pg-btn {
+    min-width: 30px;
+    height: 28px;
+    padding: 0 8px;
+    font-size: 12px;
+    border-radius: 999px;
+}
+.pager.compact {
+    padding: 8px 10px;
+    margin-top: 8px;
+    border-radius: 12px;
+    font-size: 12px;
+}
+.pager.compact .pg-btn {
+    min-width: 28px;
+    height: 28px;
+    padding: 0 7px;
+    font-size: 12px;
+    border-radius: 8px;
+}

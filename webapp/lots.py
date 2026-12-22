@@ -50,6 +50,7 @@ class LotsService:
         self._my_price: dict[int, float] = {}
         self._list_price: dict[int, tuple[int, float]] = {}   # lot_id -> (subcategory_id, цена в списке)
         self._coef: dict[int, float] = {}
+        self._calc_cache: dict[tuple[int, float], tuple[float, tuple]] = {}
         self._demo = None
         try:
             from webapp import config as webapp_config
@@ -80,7 +81,7 @@ class LotsService:
             raise LotsError("Сейчас идёт массовое изменение — дождитесь его окончания.")
         with self._lock:
             self._demo = DemoAccount() if enabled else None
-            self._my_price.clear(); self._list_price.clear(); self._coef.clear()
+            self._my_price.clear(); self._list_price.clear(); self._coef.clear(); self._calc_cache.clear()
             self._cache = None
         cfg = webapp_config.load()
         cfg["demo_lots"] = bool(enabled)
@@ -217,12 +218,102 @@ class LotsService:
         return {"games": result, "errors": errors, "updated": int(time.time()), "demo": self.demo}
 
     def _my_price_info(self, lot_id: int, sub_id: int, list_price: float) -> dict:
+        coef = round(self._coef[sub_id], 4) if sub_id in self._coef else None
         if lot_id in self._my_price:
-            return {"my_price": self._my_price[lot_id], "my_price_exact": True}
-        coef = self._coef.get(sub_id)
-        if coef:
-            return {"my_price": round(list_price / coef, 2), "my_price_exact": False}
-        return {"my_price": None, "my_price_exact": False}
+            return {"my_price": self._my_price[lot_id], "my_price_exact": True, "coef": coef}
+        if sub_id in self._coef:
+            return {"my_price": round(list_price / self._coef[sub_id], 2), "my_price_exact": False, "coef": coef}
+        return {"my_price": None, "my_price_exact": False, "coef": coef}
+
+    def _calc_raw(self, sub_id: int, seller_price: float) -> tuple[float | None, str, list[dict], bool]:
+        sub_id = int(sub_id)
+        sp = round(float(seller_price), 2)
+        key = (sub_id, sp)
+        now = time.time()
+        with self._lock:
+            cached = self._calc_cache.get(key)
+        if cached and now - cached[0] < 120:
+            return cached[1]
+        try:
+            acc = self._acc()
+            res = acc.calc(SubCategoryTypes.COMMON, subcategory_id=sub_id, price=sp)
+            buyer, cur, methods = _extract_buyer(res, expected_cur=getattr(acc, "currency", None), seller_price=sp)
+            if buyer and buyer >= sp * 0.99 and sp > 0:
+                val = (round(float(buyer), 2), cur or "₽", methods, False)
+                with self._lock:
+                    self._coef[sub_id] = float(buyer) / sp
+                    if len(self._calc_cache) >= 200:
+                        self._calc_cache.clear()
+                    self._calc_cache[key] = (now, val)
+                return val
+        except Exception:
+            logger.debug("TRACEBACK", exc_info=True)
+        with self._lock:
+            coef = self._coef.get(sub_id, 1.13)
+        fallback_cur = _norm_currency(getattr(self._acc(), "currency", None)) or "₽"
+        return (round(sp * coef, 2), fallback_cur, [], True)
+
+    def calc_price(self, *, subcategory_id: int | None = None, lot_id: int | None = None,
+                   price: float, mode: str = "seller", use_lock: bool = True) -> dict:
+        validate_price(price)
+        if mode not in ("seller", "buyer"):
+            raise LotsError("Некорректный режим расчёта.")
+        sub_id = int(subcategory_id) if subcategory_id else None
+        if not sub_id and lot_id:
+            sub_id = self._sub_of(int(lot_id))
+        if not sub_id and lot_id:
+            lp = self._list_price.get(int(lot_id))
+            if lp:
+                sub_id = int(lp[0])
+        if not sub_id and lot_id:
+            if use_lock:
+                with self._funpay_lock:
+                    lf = self._acc().get_lot_fields(int(lot_id))
+            else:
+                lf = self._acc().get_lot_fields(int(lot_id))
+            sub_id = int(lf.subcategory.id) if getattr(lf, "subcategory", None) else None
+        if not sub_id:
+            raise LotsError("Не удалось определить раздел лота.")
+
+        if mode == "seller":
+            seller = round(float(price), 2)
+            buyer, cur, methods, approx = self._calc_raw(sub_id, seller)
+        else:
+            target_buyer = round(float(price), 2)
+            with self._lock:
+                known_coef = self._coef.get(sub_id)
+            if known_coef and known_coef > 1.0:
+                s1 = max(0.01, min(target_buyer, round(target_buyer / known_coef, 2)))
+                b1, cur, methods, approx = self._calc_raw(sub_id, s1)
+            else:
+                b0, cur0, methods0, approx0 = self._calc_raw(sub_id, target_buyer)
+                ratio = (b0 / target_buyer) if (b0 and b0 >= target_buyer * 0.99) else 1.13
+                s1 = max(0.01, min(target_buyer, round(target_buyer / max(1.0, ratio), 2)))
+                if approx0:
+                    b1, cur, methods, approx = target_buyer, cur0, methods0, True
+                else:
+                    b1, cur, methods, approx = self._calc_raw(sub_id, s1)
+            if not approx and b1 and b1 >= s1 * 0.99 and abs(b1 - target_buyer) > 0.02:
+                s2 = max(0.01, min(target_buyer, round(s1 * target_buyer / b1, 2)))
+                if abs(s2 - s1) >= 0.01:
+                    b2, cur2, methods2, approx2 = self._calc_raw(sub_id, s2)
+                    seller, buyer, cur, methods, approx = (
+                        s2, (b2 if (b2 and b2 >= s2 * 0.99) else target_buyer), (cur2 or cur), (methods2 or methods), approx2
+                    )
+                else:
+                    seller, buyer = s1, b1
+            else:
+                seller, buyer = s1, (b1 if (b1 and b1 >= s1 * 0.99) else target_buyer)
+
+        return {
+            "subcategory_id": int(sub_id),
+            "seller_price": round(float(seller), 2),
+            "buyer_price": round(float(buyer), 2),
+            "commission_pct": round((buyer / seller - 1) * 100, 1) if (seller and buyer and seller > 0) else None,
+            "currency": cur or "₽",
+            "methods": methods,
+            "approx": bool(approx),
+        }
 
     def find(self, lot_id: int) -> dict | None:
         for g in self.list()["games"]:
@@ -237,18 +328,24 @@ class LotsService:
         with self._funpay_lock:
             lf = self._acc().get_lot_fields(lot_id)
         self._remember_fields(lot_id, lf.price)
-        methods = []
-        if lf.calc_result:
-            methods = [{"name": m.name, "price": m.price, "currency": str(m.currency)} for m in lf.calc_result.methods]
+        buyer_price, _, methods = _extract_buyer(lf.calc_result, expected_cur=lf.currency, seller_price=lf.price)
+        if buyer_price is None:
+            lp = self._list_price.get(lot_id)
+            if lp:
+                buyer_price = lp[1]
+        sub_id = int(lf.subcategory.id) if lf.subcategory else self._sub_of(lot_id)
+        if sub_id and lf.price and buyer_price and lf.price > 0 and buyer_price > 0:
+            self._coef[int(sub_id)] = buyer_price / lf.price
         return {
             "id": lot_id, "title": lf.title_ru or lf.title_en, "price": lf.price, "currency": str(lf.currency),
-            "active": lf.active, "amount": lf.amount, "buyer_prices": methods,
+            "active": lf.active, "amount": lf.amount, "buyer_prices": methods, "buyer_price": buyer_price,
+            "subcategory_id": sub_id,
             "subcategory": lf.subcategory.name if lf.subcategory else None,
             "game": lf.subcategory.category.name if lf.subcategory else None,
         }
 
     def _apply(self, lot_id: int, *, price: float | None = None, active: bool | None = None,
-               price_fn=None) -> tuple[float | None, float | None, bool]:
+               price_fn=None, price_mode: str = "seller", buyer_calc_cache: dict | None = None) -> tuple[float | None, float | None, bool]:
         """Меняет один лот. Возвращает (старая цена, новая цена, активен)."""
         acc = self._acc()
         last_error = None
@@ -259,7 +356,28 @@ class LotsService:
                 self._remember_fields(lot_id, old)
                 changed = False
                 if price_fn is not None:
-                    price = price_fn(old)
+                    if price_mode == "buyer":
+                        sub_id = int(lf.subcategory.id) if lf.subcategory else self._sub_of(lot_id)
+                        cur_buyer, _, _ = _extract_buyer(lf.calc_result, expected_cur=lf.currency, seller_price=old)
+                        if cur_buyer is None:
+                            lp = self._list_price.get(lot_id)
+                            cur_buyer = lp[1] if lp else None
+                        if cur_buyer is None and old is not None:
+                            coef = self._coef.get(sub_id, 1.13) if sub_id else 1.13
+                            cur_buyer = round(old * coef, 2)
+                        target_buyer = price_fn(cur_buyer)
+                        cache_key = (int(sub_id or 0), round(float(target_buyer), 2))
+                        if buyer_calc_cache is not None and cache_key in buyer_calc_cache:
+                            price = buyer_calc_cache[cache_key]
+                        else:
+                            res = self.calc_price(subcategory_id=sub_id, lot_id=lot_id, price=target_buyer,
+                                                  mode="buyer", use_lock=False)
+                            price = res["seller_price"]
+                            if buyer_calc_cache is not None:
+                                buyer_calc_cache[cache_key] = price
+                        validate_price(price)
+                    else:
+                        price = price_fn(old)
                 if price is not None and (old is None or abs(price - old) > 1e-9):
                     lf.price = price
                     changed = True
@@ -376,8 +494,19 @@ class LotsService:
         """Что можно поменять в копии: название и цена."""
         with self._funpay_lock:
             lf = self._acc().get_lot_fields(lot_id)
+        self._remember_fields(lot_id, lf.price)
+        buyer_price, _, methods = _extract_buyer(lf.calc_result, expected_cur=lf.currency, seller_price=lf.price)
+        if buyer_price is None:
+            lp = self._list_price.get(lot_id)
+            if lp:
+                buyer_price = lp[1]
+        sub_id = int(lf.subcategory.id) if lf.subcategory else self._sub_of(lot_id)
+        if sub_id and lf.price and buyer_price and lf.price > 0 and buyer_price > 0:
+            self._coef[int(sub_id)] = buyer_price / lf.price
         return {"id": lot_id, "title": lf.title_ru or "", "has_title": "fields[summary][ru]" in lf.fields,
-                "price": lf.price, "auto_delivery": bool(lf.auto_delivery), "secrets": len(lf.secrets)}
+                "price": lf.price, "buyer_price": buyer_price, "buyer_prices": methods,
+                "currency": str(lf.currency), "subcategory_id": sub_id,
+                "auto_delivery": bool(lf.auto_delivery), "secrets": len(lf.secrets)}
 
     def copy(self, lot_id: int, title: str | None = None, price: float | None = None, active: bool = False) -> dict:
         """Создаёт новый лот с теми же полями. Товары встроенной автовыдачи FunPay не копируются —
@@ -423,6 +552,9 @@ class LotsService:
             raise LotsError(f"За раз можно изменить не больше {MAX_BULK} лотов.")
         if any(j["status"] == "running" for j in self.jobs.values()):
             raise LotsError("Уже идёт другое массовое изменение — дождитесь его окончания.")
+        price_mode = op.get("price_mode") or "seller"
+        if price_mode not in ("seller", "buyer"):
+            raise LotsError("Некорректный режим цены.")
         price_fn, active = (None, None) if op.get("kind") == "delete" else build_operation(op)
         job_id = secrets.token_hex(8)
         job = {"id": job_id, "status": "running", "total": len(lot_ids), "done": 0, "ok": 0, "failed": 0,
@@ -434,6 +566,8 @@ class LotsService:
 
     def _run_bulk(self, job: dict, lot_ids: list[int], price_fn, active, user_id: int):
         logger.info(f"Mini App: {user_id} запустил массовое изменение {len(lot_ids)} лотов ({job['op']}).")
+        price_mode = job["op"].get("price_mode") or "seller"
+        buyer_calc_cache: dict[tuple[int, float], float] = {}
         with self._funpay_lock:
             for lot_id in lot_ids:
                 item = {"id": lot_id}
@@ -442,7 +576,8 @@ class LotsService:
                         self._delete(lot_id)
                         item.update(ok=True, deleted=True)
                     else:
-                        old, new, act = self._apply(lot_id, price_fn=price_fn, active=active)
+                        old, new, act = self._apply(lot_id, price_fn=price_fn, active=active,
+                                                    price_mode=price_mode, buyer_calc_cache=buyer_calc_cache)
                         item.update(ok=True, old_price=old, price=new, active=act)
                     job["ok"] += 1
                 except Exception as e:
@@ -458,6 +593,62 @@ class LotsService:
         # чистим старые задачи
         for k in [k for k, j in self.jobs.items() if j["status"] == "finished" and time.time() - j.get("finished", 0) > 3600]:
             self.jobs.pop(k, None)
+
+
+def _norm_currency(cur) -> str:
+    if cur is None:
+        return ""
+    s = str(cur).strip().upper()
+    if not s or "UNKNOWN" in s or s == "¤":
+        return ""
+    if "USD" in s or "$" in s:
+        return "$"
+    if "EUR" in s or "€" in s:
+        return "€"
+    if "RUB" in s or "₽" in s:
+        return "₽"
+    return ""
+
+
+def _extract_buyer(calc_res, expected_cur=None, seller_price: float | None = None) -> tuple[float | None, str, list[dict]]:
+    if not calc_res:
+        return None, _norm_currency(expected_cur) or "₽", []
+    target_cur = _norm_currency(getattr(calc_res, "account_currency", None)) or _norm_currency(expected_cur)
+    all_methods = []
+    for m in (getattr(calc_res, "methods", None) or []):
+        mp_val = float(getattr(m, "price", 0) or 0)
+        if mp_val <= 0:
+            continue
+        m_cur_raw = getattr(m, "currency", None)
+        m_cur = _norm_currency(m_cur_raw) or str(m_cur_raw or "")
+        all_methods.append({"name": m.name, "price": mp_val, "currency": m_cur})
+
+    if target_cur:
+        same_cur = [m for m in all_methods if _norm_currency(m["currency"]) == target_cur]
+    else:
+        same_cur = []
+
+    if not same_cur and seller_price and seller_price > 0:
+        same_cur = [m for m in all_methods if m["price"] >= seller_price * 0.99]
+    elif not same_cur and not target_cur:
+        same_cur = list(all_methods)
+
+    sp = float(seller_price) if (seller_price is not None and seller_price > 0) else 0.0
+    min_p = getattr(calc_res, "min_price_with_commission", None)
+    min_p_cur = _norm_currency(getattr(calc_res, "min_price_currency", None))
+    buyer = None
+    if min_p is not None and float(min_p) > 0:
+        mp_v = float(min_p)
+        cur_ok = (not target_cur) or (not min_p_cur) or (min_p_cur == target_cur)
+        val_ok = (sp <= 0) or (mp_v >= sp * 0.99)
+        if cur_ok and val_ok:
+            buyer = mp_v
+    if buyer is None:
+        positive = [m["price"] for m in same_cur if (sp <= 0 or m["price"] >= sp * 0.99)]
+        buyer = min(positive) if positive else None
+
+    out_cur = target_cur or (same_cur[0]["currency"] if same_cur and same_cur[0].get("currency") else "₽")
+    return buyer, out_cur, same_cur
 
 
 def validate_price(price: float):

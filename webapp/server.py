@@ -1024,6 +1024,28 @@ class WebApp:
             lots_call(self.lots.add_subcategory, sub_id)
             return {"ok": True}
 
+        @self.route("POST", "/api/lots/calc")
+        def lots_calc(user, m, q, body):
+            raw_price = body.get("price")
+            try:
+                price = float(str(raw_price).replace(",", "."))
+            except (TypeError, ValueError):
+                raise ApiError("Некорректная цена.")
+            mode = str(body.get("mode") or "seller")
+            if mode not in ("seller", "buyer"):
+                raise ApiError("Некорректный режим расчёта.")
+            raw_sub = body.get("subcategory_id")
+            raw_lot = body.get("lot_id")
+            try:
+                sub_id = int(raw_sub) if raw_sub not in (None, "", 0) else None
+            except (TypeError, ValueError):
+                raise ApiError("Некорректный номер раздела.")
+            try:
+                lot_id = int(raw_lot) if raw_lot not in (None, "", 0) else None
+            except (TypeError, ValueError):
+                raise ApiError("Некорректный номер лота.")
+            return lots_call(self.lots.calc_price, subcategory_id=sub_id, lot_id=lot_id, price=price, mode=mode)
+
         @self.route("GET", r"/api/lots/(?P<lot_id>\d+)/copy")
         def lot_copy_info(user, m, q, body):
             return lots_call(self.lots.copy_info, int(m["lot_id"]))

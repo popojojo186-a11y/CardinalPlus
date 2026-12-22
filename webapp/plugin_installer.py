@@ -284,11 +284,14 @@ def delete(cardinal: Cardinal, uuid: str) -> dict:
         if p is None:
             raise InstallError("Плагин не найден.")
         if p.delete_handler:  # то же, что делает Cardinal при удалении из бота
-            try:
-                p.delete_handler(cardinal, None)
-            except Exception:
-                logger.error(f"Mini App: ошибка в обработчике удаления плагина {p.name}")
-                logger.debug("TRACEBACK", exc_info=True)
+            handlers = p.delete_handler if isinstance(p.delete_handler, (list, tuple)) else [p.delete_handler]
+            for h in handlers:
+                if callable(h):
+                    try:
+                        h(cardinal, None)
+                    except Exception:
+                        logger.error(f"Mini App: ошибка в обработчике удаления плагина {p.name}")
+                        logger.debug("TRACEBACK", exc_info=True)
 
         backup = None
         if os.path.exists(p.path):

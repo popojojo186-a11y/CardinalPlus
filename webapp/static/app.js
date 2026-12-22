@@ -30,6 +30,49 @@
     ];
     const lsGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch (e) { return d; } };
     const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+    const lsPageSize = (k, opts, def) => { const v = Number(lsGet(k, String(def))); return opts.includes(v) ? v : def; };
+    function paginate(list, page, size) {
+        const total = list.length, pages = Math.max(1, Math.ceil(total / size));
+        const p = Math.min(Math.max(1, Number(page) || 1), pages);
+        const from = (p - 1) * size;
+        return { slice: list.slice(from, from + size), total, page: p, pages, from: total ? from + 1 : 0, to: Math.min(total, from + size) };
+    }
+    function pagerHtml(key, pg, size, opts, compact = false) {
+        if (!pg || (pg.total <= opts[0] && pg.pages <= 1)) return "";
+        const { page, pages, total, from, to } = pg;
+        const nums = [];
+        if (pages <= 7) { for (let i = 1; i <= pages; i++) nums.push(i); }
+        else {
+            nums.push(1);
+            if (page > 3) nums.push("…");
+            for (let i = Math.max(2, page - 1); i <= Math.min(pages - 1, page + 1); i++) nums.push(i);
+            if (page < pages - 2) nums.push("…");
+            nums.push(pages);
+        }
+        const nav = pages > 1 ? `<div class="pg-btns">
+            <button type="button" class="pg-btn" data-pg="${key}:${page - 1}" ${page <= 1 ? "disabled" : ""}>←</button>
+            ${nums.map((n) => n === "…" ? `<span class="pg-dots">…</span>` : `<button type="button" class="pg-btn${n === page ? " on" : ""}" data-pg="${key}:${n}">${n}</button>`).join("")}
+            <button type="button" class="pg-btn" data-pg="${key}:${page + 1}" ${page >= pages ? "disabled" : ""}>→</button>
+        </div>` : "";
+        const sizes = opts.length > 1 ? `<div class="pg-sizes"><span>По:</span>${opts.map((n) => `<button type="button" class="pg-btn${n === size ? " on" : ""}" data-ps="${key}:${n}">${n}</button>`).join("")}</div>` : "";
+        return `<div class="pager${compact ? " compact" : ""}"><span>Показаны <b>${from}–${to}</b> из <b>${total}</b></span>${nav}${sizes}</div>`;
+    }
+    function bindPager(rootEl, key, onPage, onSize, scrollEl = null) {
+        if (!rootEl) return;
+        rootEl.querySelectorAll(`[data-pg^="${key}:"]`).forEach((b) => b.addEventListener("click", () => {
+            const p = Number(b.dataset.pg.split(":")[1]);
+            if (!p) return;
+            haptic("light");
+            onPage(p);
+            if (scrollEl && scrollEl.getBoundingClientRect().top < 0) scrollEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        }));
+        if (onSize) rootEl.querySelectorAll(`[data-ps^="${key}:"]`).forEach((b) => b.addEventListener("click", () => {
+            const s = Number(b.dataset.ps.split(":")[1]);
+            if (!s) return;
+            haptic("light");
+            onSize(s);
+        }));
+    }
     const getDesign = () => { const v = lsGet("cp_design", "aero"); return (v === "classic" || v === "aero-red") ? v : "aero"; };
     const isAero = () => getDesign() !== "classic";
     const getAccent = () => getDesign() === "aero-red" ? "cardinal" : "blue";
@@ -1438,6 +1481,8 @@
     let ordersSort = "new";      // "new", "old", "price_desc", "price_asc"
     let ordersPanelOpen = false;
     let selectedOrderId = null;
+    const ORD_PS = [20, 50, 100];
+    let ordersPage = 1, ordersPs = lsPageSize("cp_ps_orders", ORD_PS, 20);
 
     function ordersActiveFilterCount() {
         let n = 0;
@@ -1677,35 +1722,39 @@
                 return;
             }
             if (desk) {
-                if (!items.find((o) => o.id === selectedOrderId)) selectedOrderId = items[0].id;
-                listEl.innerHTML = orderTable(items, selectedOrderId);
+                const pg = paginate(items, ordersPage, ordersPs); ordersPage = pg.page;
+                if (!pg.slice.find((o) => o.id === selectedOrderId)) selectedOrderId = pg.slice[0].id;
+                listEl.innerHTML = orderTable(pg.slice, selectedOrderId) + pagerHtml("ord", pg, ordersPs, ORD_PS);
                 listEl.querySelectorAll("tr[data-order]").forEach((tr) => tr.addEventListener("click", () => {
                     selectedOrderId = tr.dataset.order;
                     listEl.querySelectorAll("tr.sel").forEach((x) => x.classList.remove("sel"));
                     tr.classList.add("sel");
                     showDetail(all.find((o) => o.id === selectedOrderId));
                 }));
+                bindPager(listEl, "ord", (p) => { ordersPage = p; draw(); }, (s) => { ordersPs = s; ordersPage = 1; lsSet("cp_ps_orders", String(s)); draw(); }, listEl);
                 showDetail(all.find((o) => o.id === selectedOrderId));
                 return;
             }
+            const pg = paginate(items, ordersPage, ordersPs); ordersPage = pg.page;
             const groups = [];
-            for (const o of items) {
+            for (const o of pg.slice) {
                 const label = o.date ? dayLabel(new Date(o.date)) : "Без даты";
                 const g = groups[groups.length - 1];
                 if (g && g.label === label) g.items.push(o); else groups.push({ label, items: [o] });
             }
-            listEl.innerHTML = groups.map((g) => `<div class="day-label">${esc(g.label)}</div><div class="list">${g.items.map(orderRow).join("")}</div>`).join("");
+            listEl.innerHTML = groups.map((g) => `<div class="day-label">${esc(g.label)}</div><div class="list">${g.items.map(orderRow).join("")}</div>`).join("") + pagerHtml("ord", pg, ordersPs, ORD_PS);
             listEl.querySelectorAll("[data-order]").forEach((el) => el.addEventListener("click", () => showOrderSheet(all.find((o) => o.id === el.dataset.order), onBan)));
+            bindPager(listEl, "ord", (p) => { ordersPage = p; draw(); }, (s) => { ordersPs = s; ordersPage = 1; lsSet("cp_ps_orders", String(s)); draw(); }, listEl);
         };
         draw();
 
         $view.querySelectorAll("[data-f]").forEach((c) => c.addEventListener("click", () => {
-            ordersFilter = c.dataset.f; haptic();
+            ordersFilter = c.dataset.f; ordersPage = 1; haptic();
             $view.querySelectorAll("[data-f]").forEach((x) => x.classList.toggle("active", x === c));
             draw();
         }));
         $("q").addEventListener("input", (e) => {
-            ordersQuery = e.target.value;
+            ordersQuery = e.target.value; ordersPage = 1;
             const top = $("top-q");
             if (top) top.value = ordersQuery;
             draw();
@@ -1717,16 +1766,16 @@
             $("ord-ftog").classList.toggle("on", ordersPanelOpen || ordersActiveFilterCount() > 0);
         });
         $("of-period").addEventListener("change", (e) => {
-            ordersPeriod = e.target.value;
+            ordersPeriod = e.target.value; ordersPage = 1;
             $("of-dates").hidden = ordersPeriod !== "custom";
             draw();
         });
-        $("of-from").addEventListener("change", (e) => { ordersFrom = e.target.value; draw(); });
-        $("of-to").addEventListener("change", (e) => { ordersTo = e.target.value; draw(); });
-        $("of-cat").addEventListener("change", (e) => { ordersCat = e.target.value; draw(); });
-        $("of-pmin").addEventListener("input", (e) => { ordersMin = e.target.value.trim(); draw(); });
-        $("of-pmax").addEventListener("input", (e) => { ordersMax = e.target.value.trim(); draw(); });
-        $("of-sort").addEventListener("change", (e) => { ordersSort = e.target.value; draw(); });
+        $("of-from").addEventListener("change", (e) => { ordersFrom = e.target.value; ordersPage = 1; draw(); });
+        $("of-to").addEventListener("change", (e) => { ordersTo = e.target.value; ordersPage = 1; draw(); });
+        $("of-cat").addEventListener("change", (e) => { ordersCat = e.target.value; ordersPage = 1; draw(); });
+        $("of-pmin").addEventListener("input", (e) => { ordersMin = e.target.value.trim(); ordersPage = 1; draw(); });
+        $("of-pmax").addEventListener("input", (e) => { ordersMax = e.target.value.trim(); ordersPage = 1; draw(); });
+        $("of-sort").addEventListener("change", (e) => { ordersSort = e.target.value; ordersPage = 1; draw(); });
         $("ord-csv").addEventListener("click", () => { haptic("light"); exportOrdersCsv(lastFiltered); });
         $("reload").addEventListener("click", () => { haptic(); renderOrders(null, alive, true); });
     }
@@ -1752,6 +1801,8 @@
     let pluginsQuery = "";
     let pluginsFilter = "all";  // "all" | "on" | "off" | "ui" | "warn"
     let pluginsSort = "status"; // "status" | "name" | "ui"
+    const PL_PS = [12, 24, 48];
+    let pluginsPage = 1, pluginsPs = lsPageSize("cp_ps_plugins", PL_PS, 12);
 
     const pluginNeedsAttention = (p) => !!(
         (p.warnings && p.warnings.length) ||
@@ -1851,7 +1902,7 @@
                     <div><div class="v tnum">${attN || "OK"}</div><div class="l">${attN ? "Внимание" : "Без проблем"}</div></div>
                 </button>`;
             const attBtn = $("pl-st-att");
-            if (attBtn && attN) attBtn.addEventListener("click", () => { pluginsFilter = pluginsFilter === "warn" ? "all" : "warn"; haptic("light"); drawAll(); });
+            if (attBtn && attN) attBtn.addEventListener("click", () => { pluginsFilter = pluginsFilter === "warn" ? "all" : "warn"; pluginsPage = 1; haptic("light"); drawAll(); });
 
             const chipDefs = [
                 ["all", "Все", all.length],
@@ -1864,7 +1915,7 @@
             $("pl-chips").innerHTML = `<div class="chips">${chipDefs.map(([k, l, n]) =>
                 `<button type="button" class="chip ${pluginsFilter === k ? "active" : ""}" data-pf="${k}">${l}<span class="n">${n}</span></button>`).join("")}</div>`;
             $("pl-chips").querySelectorAll("[data-pf]").forEach((b) => b.addEventListener("click", () => {
-                pluginsFilter = b.dataset.pf; haptic("light"); drawAll();
+                pluginsFilter = b.dataset.pf; pluginsPage = 1; haptic("light"); drawAll();
             }));
 
             const q = pluginsQuery.trim().toLowerCase();
@@ -1887,10 +1938,12 @@
             if (!list.length) {
                 wrap.innerHTML = emptyBox("search", "Ничего не нашлось", "Попробуйте другой запрос или сбросьте фильтр", `<div style="margin-top:14px"><button class="btn-sm primary" id="pl-reset">Сбросить фильтры</button></div>`);
                 const rst = $("pl-reset");
-                if (rst) rst.addEventListener("click", () => { pluginsQuery = ""; pluginsFilter = "all"; $("pl-q").value = ""; drawAll(); });
+                if (rst) rst.addEventListener("click", () => { pluginsQuery = ""; pluginsFilter = "all"; pluginsPage = 1; $("pl-q").value = ""; drawAll(); });
                 return;
             }
-            wrap.innerHTML = `<div class="p-grid">${list.map(cardHtml).join("")}</div>`;
+            const pg = paginate(list, pluginsPage, pluginsPs); pluginsPage = pg.page;
+            wrap.innerHTML = `<div class="p-grid">${pg.slice.map(cardHtml).join("")}</div>${pagerHtml("pl", pg, pluginsPs, PL_PS)}`;
+            bindPager(wrap, "pl", (p) => { pluginsPage = p; drawAll(); }, (s) => { pluginsPs = s; pluginsPage = 1; lsSet("cp_ps_plugins", String(s)); drawAll(); }, wrap);
             bindTgLinks(wrap);
             wrap.querySelectorAll("[data-uuid]").forEach((el) => el.addEventListener("click", (e) => {
                 if (e.target.closest("[data-stop]")) return;
@@ -1913,8 +1966,8 @@
         drawAll();
         bindInstall();
         bindShops();
-        $("pl-q").addEventListener("input", (e) => { pluginsQuery = e.target.value; drawAll(); });
-        $("pl-sort").addEventListener("change", (e) => { pluginsSort = e.target.value; drawAll(); });
+        $("pl-q").addEventListener("input", (e) => { pluginsQuery = e.target.value; pluginsPage = 1; drawAll(); });
+        $("pl-sort").addEventListener("change", (e) => { pluginsSort = e.target.value; pluginsPage = 1; drawAll(); });
         $("pl-reload").addEventListener("click", () => { haptic(); render(true); });
         if ($("pl-restart-all")) $("pl-restart-all").addEventListener("click", () => restartSheet());
     }
@@ -3125,6 +3178,9 @@
         catch (e) { box.innerHTML = head + errorBox(e); }
     }
 
+    const CH_PS = [25, 50, 100];
+    let chatsPage = 1, chatsPs = lsPageSize("cp_ps_chats", CH_PS, 25);
+
     // ----- телефон: список чатов -----
     async function renderChats(screen, alive) {
         if (isDesktop()) return renderChatsDesk(screen, alive);
@@ -3142,15 +3198,21 @@
             if (fb) {
                 fb.innerHTML = chatFilterChipsHtml();
                 fb.querySelectorAll("[data-chf]").forEach((b) => b.addEventListener("click", () => {
-                    chatState.filter = b.dataset.chf; haptic("light"); drawList();
+                    chatState.filter = b.dataset.chf; chatsPage = 1; haptic("light"); drawList();
                 }));
             }
             const items = filteredChats();
-            $("ch-list").innerHTML = items.length ? `<div class="list">${items.map(chatItemHtml).join("")}</div>` : noChatsHtml();
+            const listEl = $("ch-list");
+            if (!items.length) { listEl.innerHTML = noChatsHtml(); }
+            else {
+                const pg = paginate(items, chatsPage, chatsPs); chatsPage = pg.page;
+                listEl.innerHTML = `<div class="list">${pg.slice.map(chatItemHtml).join("")}</div>${pagerHtml("ch", pg, chatsPs, CH_PS)}`;
+                bindPager(listEl, "ch", (p) => { chatsPage = p; drawList(); }, (s) => { chatsPs = s; chatsPage = 1; lsSet("cp_ps_chats", String(s)); drawList(); }, listEl);
+            }
             const s = $("ch-sub"); if (s) s.textContent = sub();
         };
         drawList();
-        $("ch-q").addEventListener("input", (e) => { chatState.q = e.target.value; drawList(); });
+        $("ch-q").addEventListener("input", (e) => { chatState.q = e.target.value; chatsPage = 1; drawList(); });
         $("ch-list").addEventListener("click", (e) => {
             const el = e.target.closest("[data-chat]");
             if (!el) return;
@@ -3221,6 +3283,7 @@
                     <label class="search">${icon("search")}<input id="cd-q" type="search" placeholder="Ник или текст · Enter — по всей переписке" autocomplete="off" value="${esc(chatState.q)}"></label>
                     <div id="cd-filters"></div></div>
                 <div class="cd-items" id="cd-items">${sk(58, 6)}${sk(58, 6)}${sk(58, 6)}${sk(58, 6)}</div>
+                <div id="cd-pager" style="padding:0 8px 8px"></div>
             </div>
             <div class="cd-conv" id="cd-conv">${emptyBox("chat", "Выберите чат", "Слева — все переписки с покупателями")}</div>
             <div class="cd-side" id="cd-side"></div>
@@ -3231,15 +3294,26 @@
             if (fb) {
                 fb.innerHTML = chatFilterChipsHtml();
                 fb.querySelectorAll("[data-chf]").forEach((b) => b.addEventListener("click", () => {
-                    chatState.filter = b.dataset.chf; chatState.deep = null; drawList();
+                    chatState.filter = b.dataset.chf; chatState.deep = null; chatsPage = 1; drawList();
                 }));
             }
-            if (chatState.deep) return drawDeep();
+            const pgEl = $("cd-pager");
+            if (chatState.deep) { if (pgEl) pgEl.innerHTML = ""; return drawDeep(); }
             const items = filteredChats();
             const box = $("cd-items");
             if (!box) return;
             const top = box.scrollTop;
-            box.innerHTML = items.length ? items.map(chatItemHtml).join("") : noChatsHtml();
+            if (!items.length) {
+                box.innerHTML = noChatsHtml();
+                if (pgEl) pgEl.innerHTML = "";
+            } else {
+                const pg = paginate(items, chatsPage, chatsPs); chatsPage = pg.page;
+                box.innerHTML = pg.slice.map(chatItemHtml).join("");
+                if (pgEl) {
+                    pgEl.innerHTML = pagerHtml("chd", pg, chatsPs, CH_PS, true);
+                    bindPager(pgEl, "chd", (p) => { chatsPage = p; box.scrollTop = 0; drawList(); }, (s) => { chatsPs = s; chatsPage = 1; lsSet("cp_ps_chats", String(s)); box.scrollTop = 0; drawList(); });
+                }
+            }
             box.scrollTop = top;
             const u = $("cd-unread"); if (u) u.textContent = chatState.unread ? chatState.unread : "";
         };
@@ -3251,7 +3325,7 @@
         chatState.pending = null;
         const pre = chatState.sel && (chatState.list.find((x) => x.id === chatState.sel) || pending);
         if (pre) openDeskChat(pre);
-        $("cd-q").addEventListener("input", (e) => { chatState.q = e.target.value; chatState.deep = null; drawList(); });
+        $("cd-q").addEventListener("input", (e) => { chatState.q = e.target.value; chatState.deep = null; chatsPage = 1; drawList(); });
         // поиск по всей переписке (архив Cardinal+)
         const runDeep = async (q) => {
             const box = $("cd-items");
@@ -3394,6 +3468,10 @@
     // Товарные файлы Cardinal (storage/products) и лоты с автовыдачей (configs/auto_delivery.cfg).
     // Телефон: посмотреть остатки и пополнить. Панель: ещё подключение лотов, текст выдачи, пороги, удаление.
     let stockData = null, stockSel = null;
+    const SF_PS = [20, 50, 100], SI_PS = [50, 100, 200], SL_PS = [15, 30, 50];
+    let stockFilesPage = 1, stockFilesPs = lsPageSize("cp_ps_sfiles", SF_PS, 20);
+    let stockItemsPs = lsPageSize("cp_ps_sitems", SI_PS, 50);
+    let stockLotsQ = "", stockLotsPage = 1, stockLotsPs = lsPageSize("cp_ps_slots", SL_PS, 15);
     const STOCK_ST = { empty: ["Пусто", "refunded", "tint-red"], low: ["Заканчивается", "paid", "tint-amber"], ok: ["В наличии", "closed", "tint-green"] };
     const stockBadge = (f) => `<span class="badge ${STOCK_ST[f.status][1]}">${STOCK_ST[f.status][0]}</span>`;
     const pcs = (n) => `${num(n, 0)} шт.`;
@@ -3519,20 +3597,30 @@
     // ----- телефон -----
     function stockMobile(d, alive) {
         const right = `<button class="icon-btn" id="sf-new" aria-label="Новый файл">${icon("plus")}</button>`;
-        const list = d.files.length ? `<div class="list">${d.files.map((f) => `
-            <div class="item clickable stock-file" data-file="${esc(f.name)}" role="button">
-                <div class="ic ${STOCK_ST[f.status][2]}">${icon("inbox")}</div>
-                <div class="body"><div class="t"><span class="txt">${esc(f.name)}</span></div>
-                    <div class="s">${f.lots.length ? esc(f.lots.join(", ")) : "не подключён к лотам"}</div></div>
-                <div class="right"><span class="cnt">${num(f.count, 0)}</span>${f.status !== "ok" ? stockBadge(f) : ""}</div>
-            </div>`).join("")}</div>`
-            : emptyBox("inbox", "Товаров пока нет", "Создайте файл и добавьте товары — Cardinal будет выдавать их покупателям сразу после оплаты.")
-              + `<button class="btn" id="sf-new2" style="max-width:360px;margin:0 auto">${icon("plus")}Создать файл</button>`;
-        paint(`${pageHead("Склад", esc(stockSummary(d)), right)}${adOffBox(d)}${list}
+        paint(`${pageHead("Склад", esc(stockSummary(d)), right)}${adOffBox(d)}<div id="sf-files-wrap"></div>
             <div class="note">Подключить лот к автовыдаче и изменить текст выдачи можно в Панели на компьютере или в Telegram-боте Cardinal.</div>`);
         const open = (name) => push({ type: "stockfile", name });
-        [$("sf-new"), $("sf-new2")].forEach((b) => b && b.addEventListener("click", () => newFileSheet(open)));
-        $view.querySelectorAll("[data-file]").forEach((el) => el.addEventListener("click", () => { haptic(); open(el.dataset.file); }));
+        const drawFiles = () => {
+            const wrap = $("sf-files-wrap");
+            if (!d.files.length) {
+                wrap.innerHTML = emptyBox("inbox", "Товаров пока нет", "Создайте файл и добавьте товары — Cardinal будет выдавать их покупателям сразу после оплаты.")
+                    + `<button class="btn" id="sf-new2" style="max-width:360px;margin:0 auto">${icon("plus")}Создать файл</button>`;
+                const n2 = $("sf-new2"); if (n2) n2.addEventListener("click", () => newFileSheet(open));
+                return;
+            }
+            const pg = paginate(d.files, stockFilesPage, stockFilesPs); stockFilesPage = pg.page;
+            wrap.innerHTML = `<div class="list">${pg.slice.map((f) => `
+                <div class="item clickable stock-file" data-file="${esc(f.name)}" role="button">
+                    <div class="ic ${STOCK_ST[f.status][2]}">${icon("inbox")}</div>
+                    <div class="body"><div class="t"><span class="txt">${esc(f.name)}</span></div>
+                        <div class="s">${f.lots.length ? esc(f.lots.join(", ")) : "не подключён к лотам"}</div></div>
+                    <div class="right"><span class="cnt">${num(f.count, 0)}</span>${f.status !== "ok" ? stockBadge(f) : ""}</div>
+                </div>`).join("")}</div>${pagerHtml("sfm", pg, stockFilesPs, SF_PS)}`;
+            wrap.querySelectorAll("[data-file]").forEach((el) => el.addEventListener("click", () => { haptic(); open(el.dataset.file); }));
+            bindPager(wrap, "sfm", (p) => { stockFilesPage = p; drawFiles(); }, (s) => { stockFilesPs = s; stockFilesPage = 1; lsSet("cp_ps_sfiles", String(s)); drawFiles(); }, wrap);
+        };
+        drawFiles();
+        $("sf-new").addEventListener("click", () => newFileSheet(open));
     }
 
     async function renderStockFile(screen, alive) {
@@ -3542,14 +3630,15 @@
         try { f = await api(`/api/stock/file?name=${encodeURIComponent(name)}`); }
         catch (e) { if (alive()) paint(pageHead(name) + errorBox(e)); return; }
         if (!alive()) return;
-        let showAll = false;
+        let itemsPage = 1;
         const draw = () => {
-            const items = showAll ? f.items : f.items.slice(0, 100);
-            $("sf-items").innerHTML = f.count ? `<div class="stock-items">${itemsHtml(items)}</div>
-                ${items.length < f.items.length ? `<button class="btn secondary" id="sf-more" style="margin-top:10px">Показать все (${num(f.count, 0)})</button>` : ""}`
-                : `<div class="empty-sm">В файле пока нет товаров</div>`;
-            const more = $("sf-more");
-            if (more) more.addEventListener("click", () => { showAll = true; draw(); });
+            const box = $("sf-items");
+            if (!f.count) { box.innerHTML = `<div class="empty-sm">В файле пока нет товаров</div>`; }
+            else {
+                const pg = paginate(f.items, itemsPage, stockItemsPs); itemsPage = pg.page;
+                box.innerHTML = `<div class="stock-items">${itemsHtml(pg.slice)}</div>${pagerHtml("sfi", pg, stockItemsPs, SI_PS)}${f.count > f.items.length ? `<div class="note">Загружены первые ${num(f.items.length, 0)} из ${num(f.count, 0)}</div>` : ""}`;
+                bindPager(box, "sfi", (p) => { itemsPage = p; draw(); }, (s) => { stockItemsPs = s; itemsPage = 1; lsSet("cp_ps_sitems", String(s)); draw(); }, box);
+            }
             $("sf-sub").innerHTML = `${pcs(f.count)} · ${stockBadge(f)}`;
         };
         paint(`${pageHead(name, `<span id="sf-sub"></span>`)}
@@ -3588,18 +3677,27 @@
             </div>
             <div class="panel" style="margin-top:14px"><div class="panel-h"><div class="ic tint-brand">${icon("tag")}</div>
                 <div style="flex:1"><div class="t">Лоты с автовыдачей</div><div class="s">Cardinal отправляет покупателю текст выдачи, а вместо $product — товар из файла</div></div></div>
+                <label class="search" id="sd-lot-q-wrap" hidden style="margin-bottom:10px">${icon("search")}<input id="sd-lot-q" type="search" placeholder="Поиск по названию лота или файлу" value="${esc(stockLotsQ)}" autocomplete="off"></label>
                 <div id="sd-lots"></div></div>`);
 
         const drawFiles = () => {
-            $("sd-files").innerHTML = d.files.length ? `<div class="list" style="box-shadow:none">${d.files.map((f) => `
+            const box = $("sd-files");
+            if (!d.files.length) {
+                box.innerHTML = `<div class="empty-sm">Файлов пока нет — создайте первый кнопкой «Новый файл».</div>`;
+                return;
+            }
+            const pg = paginate(d.files, stockFilesPage, stockFilesPs); stockFilesPage = pg.page;
+            box.innerHTML = `<div class="list" style="box-shadow:none">${pg.slice.map((f) => `
                 <div class="item clickable stock-file ${f.name === stockSel ? "sel" : ""}" data-file="${esc(f.name)}" role="button">
                     <div class="ic ${STOCK_ST[f.status][2]}">${icon("inbox")}</div>
                     <div class="body"><div class="t"><span class="txt">${esc(f.name)}</span></div>
                         <div class="s">${f.lots.length ? `${f.lots.length} ${plural(f.lots.length, "лот", "лота", "лотов")}` : "без лотов"}</div></div>
-                    <div class="right"><span class="cnt">${num(f.count, 0)}</span>${f.status !== "ok" ? stockBadge(f) : ""}</div></div>`).join("")}</div>`
-                : `<div class="empty-sm">Файлов пока нет — создайте первый кнопкой «Новый файл».</div>`;
+                    <div class="right"><span class="cnt">${num(f.count, 0)}</span>${f.status !== "ok" ? stockBadge(f) : ""}</div></div>`).join("")}</div>${pagerHtml("sfd", pg, stockFilesPs, SF_PS, true)}`;
+            bindPager(box, "sfd", (p) => { stockFilesPage = p; drawFiles(); }, (s) => { stockFilesPs = s; stockFilesPage = 1; lsSet("cp_ps_sfiles", String(s)); drawFiles(); });
         };
         drawFiles();
+        const sdLotQ = $("sd-lot-q");
+        if (sdLotQ) sdLotQ.addEventListener("input", (e) => { stockLotsQ = e.target.value; stockLotsPage = 1; drawStockLots(stockData || d, alive); });
         drawStockLots(d, alive);
         if (stockSel) openStockFile(stockSel, alive); else $("sd-file").innerHTML = emptyBox("inbox", "Нет товарных файлов", "Создайте файл, добавьте в него товары и подключите к лоту — Cardinal будет выдавать их сам.");
 
@@ -3621,7 +3719,7 @@
         try { f = await api(`/api/stock/file?name=${encodeURIComponent(name)}`); }
         catch (e) { if (alive() && stockSel === name) box.innerHTML = errorBox(e); return; }
         if (!alive() || stockSel !== name) return;
-        let q = "";
+        let q = "", itemsPage = 1;
         box.innerHTML = `<div class="panel-h"><div class="ic ${STOCK_ST[f.status][2]}">${icon("inbox")}</div>
                 <div style="flex:1;min-width:0"><div class="t">${esc(f.name)}</div><div class="s" id="sd-sub"></div></div>
                 <button class="btn-sm" id="sd-clear">${icon("trash")}<span>Очистить</span></button>
@@ -3632,10 +3730,15 @@
             <div id="sd-items"></div>`;
         const draw = () => {
             const items = q ? f.items.filter((x) => x.text.toLowerCase().includes(q)) : f.items;
+            const itemsBox = $("sd-items");
             $("sd-sub").innerHTML = `${pcs(f.count)} · ${stockBadge(f)}${f.lots.length ? ` · ${esc(f.lots.join(", "))}` : " · не подключён к лотам"}`;
-            $("sd-items").innerHTML = items.length ? `<div class="stock-items">${itemsHtml(items)}</div>
-                ${f.count > f.items.length ? `<div class="note">Показаны первые ${num(f.items.length, 0)} из ${num(f.count, 0)}</div>` : ""}`
-                : `<div class="empty-sm">${f.count ? "Ничего не найдено" : "В файле пока нет товаров — вставьте их выше"}</div>`;
+            if (!items.length) {
+                itemsBox.innerHTML = `<div class="empty-sm">${f.count ? "Ничего не найдено" : "В файле пока нет товаров — вставьте их выше"}</div>`;
+                return;
+            }
+            const pg = paginate(items, itemsPage, stockItemsPs); itemsPage = pg.page;
+            itemsBox.innerHTML = `<div class="stock-items">${itemsHtml(pg.slice)}</div>${pagerHtml("sdi", pg, stockItemsPs, SI_PS, true)}${f.count > f.items.length ? `<div class="note">Загружены первые ${num(f.items.length, 0)} из ${num(f.count, 0)}</div>` : ""}`;
+            bindPager(itemsBox, "sdi", (p) => { itemsPage = p; draw(); }, (s) => { stockItemsPs = s; itemsPage = 1; lsSet("cp_ps_sitems", String(s)); draw(); }, itemsBox);
         };
         draw();
         const reload = async () => {
@@ -3645,7 +3748,7 @@
             refreshStockLists(alive);
         };
         bindAddBox(name, reload);
-        $("sd-q").addEventListener("input", (e) => { q = e.target.value.trim().toLowerCase(); draw(); });
+        $("sd-q").addEventListener("input", (e) => { q = e.target.value.trim().toLowerCase(); itemsPage = 1; draw(); });
         $("sd-items").addEventListener("click", async (e) => {
             const b = e.target.closest("[data-del-item]");
             if (!b) return;
@@ -3687,10 +3790,20 @@
     function drawStockLots(d, alive) {
         const box = $("sd-lots");
         if (!box) return;
+        const qw = $("sd-lot-q-wrap");
+        if (qw) qw.hidden = d.lots.length <= 10;
+        const q = stockLotsQ.trim().toLowerCase();
+        const filteredLots = q ? d.lots.filter((l) => String(l.title || "").toLowerCase().includes(q) || String(l.file || "").toLowerCase().includes(q)) : d.lots;
         const fileOpts = (cur) => `<option value="">— без файла, только текст —</option>` +
             d.files.map((f) => `<option value="${esc(f.name)}" ${f.file === cur ? "selected" : ""}>${esc(f.name)} (${num(f.count, 0)})</option>`).join("");
-        box.innerHTML = d.lots.length ? d.lots.map((l, i) => `
-            <div class="ad-row" data-i="${i}">
+        if (!d.lots.length) {
+            box.innerHTML = `<div class="empty-sm">Ни один лот не подключён к автовыдаче. Нажмите «Подключить лот» вверху.</div>`;
+        } else if (!filteredLots.length) {
+            box.innerHTML = `<div class="empty-sm">По запросу ничего не найдено</div>`;
+        } else {
+            const pg = paginate(filteredLots, stockLotsPage, stockLotsPs); stockLotsPage = pg.page;
+            box.innerHTML = pg.slice.map((l) => `
+            <div class="ad-row" data-i="${d.lots.indexOf(l)}">
                 <div class="ad-main">
                     <div class="ad-t">${esc(l.title)}</div>
                     <div class="ad-s">${l.file ? (l.missing ? `<span class="badge refunded">файла ${esc(l.file)} нет</span>`
@@ -3705,8 +3818,9 @@
                     <div class="stock-add-f"><span class="grow muted">$product — товар из файла, $username — ник покупателя, $order_id — номер заказа</span>
                         <button class="btn-sm" data-act="cancel">Отмена</button><button class="btn-sm primary" data-act="save">Сохранить</button></div>
                 </div>
-            </div>`).join("")
-            : `<div class="empty-sm">Ни один лот не подключён к автовыдаче. Нажмите «Подключить лот» вверху.</div>`;
+            </div>`).join("") + pagerHtml("sdl", pg, stockLotsPs, SL_PS, true);
+            bindPager(box, "sdl", (p) => { stockLotsPage = p; drawStockLots(d, alive); }, (s) => { stockLotsPs = s; stockLotsPage = 1; lsSet("cp_ps_slots", String(s)); drawStockLots(d, alive); }, box);
+        }
 
         // revert: при ошибке перерисовать строки, чтобы переключатель/список вернулись как было.
         // Для текста выдачи не нужно — пусть редактор останется открытым с введённым текстом.
@@ -5138,6 +5252,8 @@
 
     // ---------- Отзывы ----------
     let reviewsFilter = "", reviewsQuery = "";
+    const RV_PS = [20, 50, 100];
+    let reviewsPage = 1, reviewsPs = lsPageSize("cp_ps_reviews", RV_PS, 20);
     async function renderReviews(screen, alive) {
         const desk = isDesktop();
         const right = `<div style="display:flex;gap:8px"><button class="btn-sm" id="rv-fetch" title="Проверить последние завершённые заказы на FunPay">${icon("history")}${isDesktop() ? "<span>Загрузить старые</span>" : ""}</button>
@@ -5182,13 +5298,32 @@
                 <label class="search">${icon("search")}<input id="rv-q" type="search" placeholder="Ник, текст или номер заказа" value="${esc(reviewsQuery)}" autocomplete="off"></label>
                 <div class="chips">${chips.map(([v, l, n]) => `<button class="chip ${v === reviewsFilter ? "active" : ""}" data-rf="${v}">${l}<span class="n">${n}</span></button>`).join("")}</div>
             </div>
-            ${d.items.length ? `<div class="${desk ? "rv-grid" : ""}">${d.items.map(card).join("")}</div>`
-                : d.total ? emptyBox("search", "Ничего не нашлось", "Попробуйте другой фильтр")
-                : emptyBox("star", "Отзывов пока нет", "Новые отзывы появятся здесь сами. Старые можно загрузить кнопкой «Загрузить старые» — я проверю последние завершённые заказы.")}`);
+            <div id="rv-list"></div>`);
         const byId = Object.fromEntries(d.items.map((r) => [r.order_id, r]));
-        $view.querySelectorAll("[data-rf]").forEach((b) => b.addEventListener("click", () => { haptic("light"); reviewsFilter = b.dataset.rf; screen.keep = true; renderReviews(screen, alive); }));
+        const drawItems = () => {
+            const box = $("rv-list");
+            if (!box) return;
+            if (!d.items.length) {
+                box.innerHTML = d.total ? emptyBox("search", "Ничего не нашлось", "Попробуйте другой фильтр")
+                    : emptyBox("star", "Отзывов пока нет", "Новые отзывы появятся здесь сами. Старые можно загрузить кнопкой «Загрузить старые» — я проверю последние завершённые заказы.");
+                return;
+            }
+            const pg = paginate(d.items, reviewsPage, reviewsPs); reviewsPage = pg.page;
+            box.innerHTML = `<div class="${desk ? "rv-grid" : ""}">${pg.slice.map(card).join("")}</div>${pagerHtml("rv", pg, reviewsPs, RV_PS)}`;
+            box.querySelectorAll("[data-rv-reply]").forEach((b) => b.addEventListener("click", () => reviewReplySheet(byId[b.dataset.rvReply], () => { screen.keep = true; renderReviews(screen, alive); })));
+            box.querySelectorAll("[data-rv-del]").forEach((b) => b.addEventListener("click", async () => {
+                if (!(await confirmDialog("Удалить ваш ответ на этот отзыв на FunPay?"))) return;
+                try { await api("/api/reviews/reply", { method: "POST", body: { order_id: b.dataset.rvDel, delete: true } }); toast("Ответ удалён"); screen.keep = true; renderReviews(screen, alive); }
+                catch (err) { toast(err.message, "err"); }
+            }));
+            box.querySelectorAll("[data-rv-chat]").forEach((b) => b.addEventListener("click", () => { const r = byId[b.dataset.rvChat]; openChatByName(r.buyer, r.chat_id); }));
+            box.querySelectorAll("[data-link-o]").forEach((b) => b.addEventListener("click", () => openLink(`https://funpay.com/orders/${b.dataset.linkO}/`)));
+            bindPager(box, "rv", (p) => { reviewsPage = p; drawItems(); }, (s) => { reviewsPs = s; reviewsPage = 1; lsSet("cp_ps_reviews", String(s)); drawItems(); }, box);
+        };
+        drawItems();
+        $view.querySelectorAll("[data-rf]").forEach((b) => b.addEventListener("click", () => { haptic("light"); reviewsFilter = b.dataset.rf; reviewsPage = 1; screen.keep = true; renderReviews(screen, alive); }));
         let qt;
-        $("rv-q").addEventListener("input", (e) => { clearTimeout(qt); qt = setTimeout(() => { reviewsQuery = e.target.value; screen.keep = true; renderReviews(screen, alive).then(() => { const i = $("rv-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 350); });
+        $("rv-q").addEventListener("input", (e) => { clearTimeout(qt); qt = setTimeout(() => { reviewsQuery = e.target.value; reviewsPage = 1; screen.keep = true; renderReviews(screen, alive).then(() => { const i = $("rv-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 350); });
         $("rv-reload").addEventListener("click", () => { haptic(); render(); });
         $("rv-fetch").addEventListener("click", async (e) => {
             e.currentTarget.disabled = true;
@@ -5199,14 +5334,6 @@
             } catch (err) { toast(err.message, "err"); }
             finally { const b = $("rv-fetch"); if (b) b.disabled = false; }
         });
-        $view.querySelectorAll("[data-rv-reply]").forEach((b) => b.addEventListener("click", () => reviewReplySheet(byId[b.dataset.rvReply], () => { screen.keep = true; renderReviews(screen, alive); })));
-        $view.querySelectorAll("[data-rv-del]").forEach((b) => b.addEventListener("click", async () => {
-            if (!(await confirmDialog("Удалить ваш ответ на этот отзыв на FunPay?"))) return;
-            try { await api("/api/reviews/reply", { method: "POST", body: { order_id: b.dataset.rvDel, delete: true } }); toast("Ответ удалён"); screen.keep = true; renderReviews(screen, alive); }
-            catch (err) { toast(err.message, "err"); }
-        }));
-        $view.querySelectorAll("[data-rv-chat]").forEach((b) => b.addEventListener("click", () => { const r = byId[b.dataset.rvChat]; openChatByName(r.buyer, r.chat_id); }));
-        $view.querySelectorAll("[data-link-o]").forEach((b) => b.addEventListener("click", () => openLink(`https://funpay.com/orders/${b.dataset.linkO}/`)));
         if (d.job && d.job.running) pollReviewsJob(alive, screen);
     }
     function pollReviewsJob(alive, screen) {
@@ -5245,7 +5372,9 @@
     }
 
     // ---------- Покупатели (Панель) ----------
-    let buyersData = null, buyersQ = "", buyersSort = "spent", buyersFlt = "", buyersMore = 1;
+    const BY_PS = [25, 50, 100];
+    let buyersData = null, buyersQ = "", buyersSort = "spent", buyersFlt = "";
+    let buyersPage = 1, buyersPs = lsPageSize("cp_ps_buyers", BY_PS, 25);
     async function renderBuyers(screen, alive, refresh) {
         const head = (sub) => pageHead("Покупатели", sub, `<button class="icon-btn" id="by-reload" title="Загрузить заново с FunPay">${icon("refresh")}</button>`);
         if (!buyersData || refresh === true) {
@@ -5264,19 +5393,20 @@
         const draw = () => {
             const q = buyersQ.trim().toLowerCase();
             const list = all.filter((b) => (!buyersFlt || flt[buyersFlt](b)) && (!q || b.name.toLowerCase().includes(q) || String(b.favorite || "").toLowerCase().includes(q))).sort(sorters[buyersSort]);
-            const shown = list.slice(0, 100 * buyersMore);
+            const pg = paginate(list, buyersPage, buyersPs); buyersPage = pg.page;
             const spent = (b) => Object.entries(b.spent).map(([c, v]) => money(v, c)).join(" · ") || "—";
-            $("by-table").innerHTML = list.length ? `<div class="table-wrap"><table class="table by-table"><thead><tr><th>Покупатель</th><th class="num">Заказов</th><th class="num">Потратил</th><th class="num">Возвраты</th><th>Отзывы</th><th class="num">Первый</th><th class="num">Последний</th><th>Чаще покупает</th></tr></thead><tbody>
-                ${shown.map((b, i) => `<tr data-bi="${all.indexOf(b)}"><td><div class="who">${buyerAvatar(b.name)}<span class="desc">${esc(b.name)}</span>${trustPillHtml(computeBuyerTrust(b))}</div></td>
+            const tbl = $("by-table");
+            tbl.innerHTML = list.length ? `<div class="table-wrap"><table class="table by-table"><thead><tr><th>Покупатель</th><th class="num">Заказов</th><th class="num">Потратил</th><th class="num">Возвраты</th><th>Отзывы</th><th class="num">Первый</th><th class="num">Последний</th><th>Чаще покупает</th></tr></thead><tbody>
+                ${pg.slice.map((b) => `<tr data-bi="${all.indexOf(b)}"><td><div class="who">${buyerAvatar(b.name)}<span class="desc">${esc(b.name)}</span>${trustPillHtml(computeBuyerTrust(b))}</div></td>
                     <td class="num tnum">${b.orders}</td><td class="num tnum">${spent(b)}</td><td class="num ${b.refunds ? "red-t" : "muted"}">${b.refunds || "—"}</td>
                     <td>${b.reviews ? `${starsHtml(Math.round(b.reviews.avg), "sm")} <span class="muted">${b.reviews.count}</span>` : `<span class="muted">—</span>`}</td>
                     <td class="num muted">${b.first ? new Date(b.first).toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "2-digit" }) : ""}</td>
                     <td class="num">${b.last ? shortTime(b.last) : ""}</td><td><div class="desc fav" title="${esc(b.favorite || "")}">${esc(b.favorite || "")}</div></td></tr>`).join("")}
-                </tbody></table></div>${list.length > shown.length ? `<button class="btn secondary" id="by-more" style="max-width:280px;margin:12px auto 0">Показать ещё (${list.length - shown.length})</button>` : ""}`
+                </tbody></table></div>${pagerHtml("by", pg, buyersPs, BY_PS)}`
                 : emptyBox("search", "Никого не нашлось", "Попробуйте другой запрос или фильтр");
             $("by-count").textContent = list.length !== all.length ? `найдено ${list.length}` : "";
-            $view.querySelectorAll("tr[data-bi]").forEach((tr) => tr.addEventListener("click", () => buyerSheet(all[+tr.dataset.bi], draw)));
-            const more = $("by-more"); if (more) more.addEventListener("click", () => { buyersMore++; draw(); });
+            tbl.querySelectorAll("tr[data-bi]").forEach((tr) => tr.addEventListener("click", () => buyerSheet(all[+tr.dataset.bi], draw)));
+            bindPager(tbl, "by", (p) => { buyersPage = p; draw(); }, (s) => { buyersPs = s; buyersPage = 1; lsSet("cp_ps_buyers", String(s)); draw(); }, tbl);
         };
         const sortChips = [["spent", "По сумме"], ["orders", "По заказам"], ["last", "Недавние"]];
         const fltChips = [["", "Все", all.length], ["repeat", "Постоянные", repeat], ["bad", "С плохими отзывами", all.filter(flt.bad).length], ["refunds", "С возвратами", all.filter(flt.refunds).length], ["bl", "В ЧС", blCount]];
@@ -5296,9 +5426,9 @@
         draw();
         $("by-reload").addEventListener("click", () => { buyersData = null; render(true); });
         $("by-bl").addEventListener("click", () => push({ type: "blacklist" }));
-        $("by-q").addEventListener("input", (e) => { buyersQ = e.target.value; buyersMore = 1; draw(); });
-        $view.querySelectorAll("[data-bf]").forEach((b) => b.addEventListener("click", () => { buyersFlt = b.dataset.bf; buyersMore = 1; $view.querySelectorAll("[data-bf]").forEach((x) => x.classList.toggle("active", x === b)); draw(); }));
-        $view.querySelectorAll("[data-bs]").forEach((b) => b.addEventListener("click", () => { buyersSort = b.dataset.bs; $view.querySelectorAll("[data-bs]").forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+        $("by-q").addEventListener("input", (e) => { buyersQ = e.target.value; buyersPage = 1; draw(); });
+        $view.querySelectorAll("[data-bf]").forEach((b) => b.addEventListener("click", () => { buyersFlt = b.dataset.bf; buyersPage = 1; $view.querySelectorAll("[data-bf]").forEach((x) => x.classList.toggle("active", x === b)); draw(); }));
+        $view.querySelectorAll("[data-bs]").forEach((b) => b.addEventListener("click", () => { buyersSort = b.dataset.bs; buyersPage = 1; $view.querySelectorAll("[data-bs]").forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
     }
     function buyerSheet(b, redraw) {
         haptic();
@@ -5466,21 +5596,46 @@
         let d;
         try { d = await api(`/api/lots/${lot.id}/copy`); } catch (e) { sh.querySelector("#cl").innerHTML = errorBox(e); return; }
         const box = sh.querySelector("#cl");
+        const cur = d.currency || lot.currency || "₽";
+        const initBuyer = d.buyer_price ?? lot.price ?? "";
         box.innerHTML = `
             <div class="head"><div class="ic tint-violet" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon("layers")}</div>
                 <div style="flex:1;min-width:0"><div class="title">Копия лота</div><div class="sub">Новый лот с теми же описанием, картинками и настройками</div></div></div>
             <div class="list">
                 ${d.has_title ? `<div class="field"><label for="cl-t">Название копии</label><input type="text" id="cl-t" maxlength="250" value="${esc(d.title)}"></div>` : ""}
-                <div class="field"><label for="cl-p">Ваша цена за 1 шт.</label><input type="number" inputmode="decimal" step="any" min="0" id="cl-p" value="${esc(d.price ?? "")}"></div>
+                <div class="field">
+                    <div class="price-pair">
+                        <div class="price-pair-col">
+                            <label for="cl-p">Для вас (получите), ${esc(cur)}</label>
+                            <input type="number" inputmode="decimal" step="any" min="0" id="cl-p" value="${esc(d.price ?? "")}">
+                        </div>
+                        <div class="price-pair-col">
+                            <label for="cl-buyer">Для покупателя, ${esc(cur)}</label>
+                            <input type="number" inputmode="decimal" step="any" min="0" id="cl-buyer" value="${esc(initBuyer)}">
+                        </div>
+                    </div>
+                    <div class="price-calc-meta" id="cl-calc-meta"></div>
+                </div>
                 <div class="item no-icon"><div class="body"><div class="t">Сразу включить</div><div class="s">Иначе копия будет выключенной — проверите и включите сами</div></div>${sw('id="cl-a"', false)}</div>
             </div>
             ${d.auto_delivery || d.secrets ? `<div class="note">Товары встроенной автовыдачи FunPay в копию не переносятся — иначе один товар продавался бы дважды. Добавьте их в копию на FunPay.</div>` : ""}
             <div style="margin-top:14px"><button class="btn" id="cl-go">${icon("layers")}Создать копию</button></div>`;
+        const pair = bindPricePair({
+            sellerIn: box.querySelector("#cl-p"),
+            buyerIn: box.querySelector("#cl-buyer"),
+            statusEl: box.querySelector("#cl-calc-meta"),
+            subId: d.subcategory_id || lot.subId || null,
+            lotId: lot.id,
+            currency: cur,
+            initialSeller: d.price,
+            initialBuyer: initBuyer,
+        });
         box.querySelector("#cl-go").addEventListener("click", async (e) => {
             const btn = e.currentTarget;
             const t = box.querySelector("#cl-t");
             btn.disabled = true;
             try {
+                await pair.flush();
                 await api(`/api/lots/${lot.id}/copy`, { method: "POST", body: { title: t ? t.value : null, price: box.querySelector("#cl-p").value, active: box.querySelector("#cl-a").checked } });
                 notify("success"); toast("Копия создана — она появится в списке лотов"); closeSheet(); onDone();
             } catch (err) { toast(err.message, "err"); notify("error"); btn.disabled = false; }
@@ -5586,7 +5741,8 @@
     }
 
     // ---------- журнал действий (Панель) ----------
-    let auditKind = "", auditQ = "";
+    const AU_PS = [25, 50, 100];
+    let auditKind = "", auditQ = "", auditPage = 1, auditPs = lsPageSize("cp_ps_audit", AU_PS, 25);
     async function renderAudit(screen, alive) {
         const head = () => backLink() + pageHead("Журнал действий", "Что и когда менялось в приложении. Тексты сообщений и пароли сюда не попадают");
         if (!screen.keep) paint(head() + sk(44) + sk(400));
@@ -5601,14 +5757,26 @@
         paint(`${head()}
             <div class="toolbar"><label class="search">${icon("search")}<input id="au-q" type="search" placeholder="Поиск по журналу" value="${esc(auditQ)}" autocomplete="off"></label>
                 <div class="chips">${chips.map(([v, l, n]) => `<button class="chip ${v === auditKind ? "active" : ""}" data-ak="${v}">${l}<span class="n">${n}</span></button>`).join("")}</div></div>
-            ${d.items.length ? `<div class="panel"><div class="table-wrap"><table class="table au-table"><thead><tr><th>Когда</th><th>Раздел</th><th>Что сделано</th><th>Кто</th></tr></thead><tbody>
-                ${d.items.map((r) => { const [ic, tint] = KIND_IC[r.kind] || KIND_IC.other; return `<tr><td class="muted nowrap">${tsFull(r.t)}</td>
+            <div id="au-list"></div>`);
+        const drawItems = () => {
+            const box = $("au-list");
+            if (!box) return;
+            if (!d.items.length) {
+                box.innerHTML = emptyBox("history", total ? "Ничего не нашлось" : "Журнал пока пуст", total ? "Попробуйте другой фильтр" : "Здесь появятся изменения из приложения: лоты, настройки, ответы, плагины.");
+                return;
+            }
+            const pg = paginate(d.items, auditPage, auditPs); auditPage = pg.page;
+            box.innerHTML = `<div class="panel"><div class="table-wrap"><table class="table au-table"><thead><tr><th>Когда</th><th>Раздел</th><th>Что сделано</th><th>Кто</th></tr></thead><tbody>
+                ${pg.slice.map((r) => { const [ic, tint] = KIND_IC[r.kind] || KIND_IC.other; return `<tr><td class="muted nowrap">${tsFull(r.t)}</td>
                     <td><span class="au-kind"><span class="ic tint-${tint}">${icon(ic)}</span>${esc(d.kinds[r.kind] || r.kind)}</span></td><td>${esc(r.text)}</td>
                     <td class="muted">${r.user ? `${esc(r.name || "")}${r.via ? ` · ${r.via === "browser" ? "браузер" : "Telegram"}` : ""}` : "Cardinal+"}</td></tr>`; }).join("")}
-                </tbody></table></div></div>` : emptyBox("history", total ? "Ничего не нашлось" : "Журнал пока пуст", total ? "Попробуйте другой фильтр" : "Здесь появятся изменения из приложения: лоты, настройки, ответы, плагины.")}`);
-        $view.querySelectorAll("[data-ak]").forEach((b) => b.addEventListener("click", () => { auditKind = b.dataset.ak; screen.keep = true; renderAudit(screen, alive); }));
+                </tbody></table></div></div>${pagerHtml("au", pg, auditPs, AU_PS)}`;
+            bindPager(box, "au", (p) => { auditPage = p; drawItems(); }, (s) => { auditPs = s; auditPage = 1; lsSet("cp_ps_audit", String(s)); drawItems(); }, box);
+        };
+        drawItems();
+        $view.querySelectorAll("[data-ak]").forEach((b) => b.addEventListener("click", () => { auditKind = b.dataset.ak; auditPage = 1; screen.keep = true; renderAudit(screen, alive); }));
         let qt;
-        $("au-q").addEventListener("input", (e) => { clearTimeout(qt); qt = setTimeout(() => { auditQ = e.target.value; screen.keep = true; renderAudit(screen, alive).then(() => { const i = $("au-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 350); });
+        $("au-q").addEventListener("input", (e) => { clearTimeout(qt); qt = setTimeout(() => { auditQ = e.target.value; auditPage = 1; screen.keep = true; renderAudit(screen, alive).then(() => { const i = $("au-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 350); });
     }
 
     // ---------- Тепловая карта продаж (как на GitHub) ----------
@@ -6079,7 +6247,8 @@
     }
 
     // ---------- Живые логи Cardinal ----------
-    let logLevel = "", logQ = "", logLive = true;
+    const LG_PS = [50, 100, 200];
+    let logLevel = "", logQ = "", logLive = true, logsPage = 1, logsPs = lsPageSize("cp_ps_logs", LG_PS, 50);
     async function renderLogs(screen, alive) {
         const right = () => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <button type="button" class="btn-sm ${logLive ? "primary" : ""}" id="lg-live">${icon("sparkle")}<span>${logLive ? "Живой поток" : "Пауза"}</span></button>
@@ -6113,16 +6282,27 @@
             </div>`).join("")}</div>`
             : emptyBox("file", "Записей нет", logQ || logLevel ? "Попробуйте изменить фильтр или поиск" : "Файл лога пока пуст.");
 
+        const drawBody = () => {
+            const bodyEl = $("lg-body");
+            if (!bodyEl) return;
+            if (!lastEntries.length) { bodyEl.innerHTML = rowsHtml([]); return; }
+            const pg = paginate(lastEntries, logsPage, logsPs); logsPage = pg.page;
+            bodyEl.innerHTML = rowsHtml(pg.slice) + pagerHtml("lg", pg, logsPs, LG_PS);
+            bindPager(bodyEl, "lg", (p) => { logsPage = p; drawBody(); }, (s) => { logsPs = s; logsPage = 1; lsSet("cp_ps_logs", String(s)); drawBody(); }, bodyEl);
+        };
+
         paint(`${head(`logs/log.log · ${fmtSize(d.size || 0)} · секреты скрыты автоматически`)}
             <div class="toolbar">
                 <label class="search">${icon("search")}<input id="lg-q" type="search" placeholder="Поиск по тексту, файлу или времени…" value="${esc(logQ)}" autocomplete="off"></label>
                 <div class="chips" id="lg-chips">${chipsHtml(d.counts || {})}</div>
             </div>
-            <div id="lg-body">${rowsHtml(lastEntries)}</div>`);
+            <div id="lg-body"></div>`);
+        drawBody();
 
         const bindChips = () => {
             $view.querySelectorAll("[data-ll]").forEach((b) => b.addEventListener("click", () => {
                 logLevel = b.dataset.ll;
+                logsPage = 1;
                 haptic("light");
                 screen.keep = true;
                 renderLogs(screen, alive);
@@ -6135,6 +6315,7 @@
             clearTimeout(qt);
             qt = setTimeout(() => {
                 logQ = e.target.value;
+                logsPage = 1;
                 screen.keep = true;
                 renderLogs(screen, alive).then(() => {
                     const i = $("lg-q");
@@ -6178,8 +6359,8 @@
                 const fresh = await fetchLogs();
                 if (!alive()) return;
                 lastEntries = fresh.entries || [];
-                const bodyEl = $("lg-body"), chipsEl = $("lg-chips");
-                if (bodyEl) bodyEl.innerHTML = rowsHtml(lastEntries);
+                drawBody();
+                const chipsEl = $("lg-chips");
                 if (chipsEl) { chipsEl.innerHTML = chipsHtml(fresh.counts || {}); bindChips(); }
             } catch (e) {} finally { busy = false; }
         }, 2500);
@@ -6198,6 +6379,8 @@
     let lotsPriceMax = "";
     let lotsSort = "";
     let lotsFiltersOpen = false;
+    const LT_PS = [25, 50, 100];
+    let lotsPage = 1, lotsPs = lsPageSize("cp_ps_lots", LT_PS, 50);
     const collapsedGames = new Set();
     let lotsData = null;
 
@@ -6453,6 +6636,7 @@
             if ($("lots-pmax")) $("lots-pmax").value = "";
             refreshSubSelect();
             $view.querySelectorAll("[data-lf]").forEach((x) => x.classList.toggle("active", x.dataset.lf === ""));
+            lotsPage = 1;
             haptic("light");
             draw();
         };
@@ -6477,23 +6661,30 @@
                 return true;
             };
 
-            let groups = games.map((g) => {
-                const subs = g.subcategories.map((s) => {
-                    const matched = s.lots.filter((l) => match(l, g, s));
-                    if (lotsSort) matched.sort(cmpLots);
-                    return { ...s, lots: matched };
-                }).filter((s) => s.lots.length);
-                return { g, subs };
-            }).filter((x) => x.subs.length);
-
-            if (lotsSort && lotsSort !== "title") {
-                groups.sort((a, b) => cmpLots(a.subs[0].lots[0], b.subs[0].lots[0]));
+            const matchedFlat = [];
+            for (const g of games) {
+                for (const s of g.subcategories) {
+                    for (const l of s.lots) {
+                        if (match(l, g, s)) matchedFlat.push({ l, g, s });
+                    }
+                }
             }
+            if (lotsSort) matchedFlat.sort((a, b) => cmpLots(a.l, b.l));
+            visible = matchedFlat.map((x) => x.l.id);
+            const pg = paginate(matchedFlat, lotsPage, lotsPs); lotsPage = pg.page;
 
-            visible = [];
+            const gMap = new Map();
+            for (const { l, g, s } of pg.slice) {
+                let ge = gMap.get(g.id);
+                if (!ge) { ge = { g, subs: [], sMap: new Map() }; gMap.set(g.id, ge); }
+                let se = ge.sMap.get(s.id);
+                if (!se) { se = { ...s, lots: [] }; ge.sMap.set(s.id, se); ge.subs.push(se); }
+                se.lots.push(l);
+            }
+            const groups = [...gMap.values()];
+
             const html = groups.map(({ g, subs }) => {
                 const gIds = subs.flatMap((s) => s.lots.map((l) => l.id));
-                visible.push(...gIds);
                 const collapsed = collapsedGames.has(g.id) && !hasFilter;
                 return `
                     <div class="game ${collapsed ? "collapsed" : ""}" data-game="${g.id}">
@@ -6525,8 +6716,9 @@
                         </div>
                     </div>`;
             }).join("");
-            listEl.innerHTML = html || emptyBox("search", "Ничего не нашлось", "Попробуйте другой запрос или сбросьте фильтры");
+            listEl.innerHTML = html ? (html + pagerHtml("lt", pg, lotsPs, LT_PS)) : emptyBox("search", "Ничего не нашлось", "Попробуйте другой запрос или сбросьте фильтры");
             syncFilterUi(visible.length);
+            bindPager(listEl, "lt", (p) => { lotsPage = p; draw(); }, (s) => { lotsPs = s; lotsPage = 1; lsSet("cp_ps_lots", String(s)); draw(); }, listEl);
             if (!lotsSort || lotsSort === "title") buildAzIndex(listEl); else removeAzIndex();
             if (lotsSel) {
                 listEl.querySelectorAll("[data-sel-group]").forEach((i) => i.addEventListener("change", () => {
@@ -6587,13 +6779,13 @@
         draw();
 
         $view.querySelectorAll("[data-lf]").forEach((c) => c.addEventListener("click", () => {
-            lotsFilter = c.dataset.lf; haptic();
+            lotsFilter = c.dataset.lf; lotsPage = 1; haptic();
             $view.querySelectorAll("[data-lf]").forEach((x) => x.classList.toggle("active", x === c));
             draw();
         }));
-        $("lq").addEventListener("input", (e) => { lotsQuery = e.target.value; draw(); });
-        $("lots-game").addEventListener("change", (e) => { lotsGame = e.target.value; refreshSubSelect(); haptic("light"); draw(); });
-        $("lots-sort").addEventListener("change", (e) => { lotsSort = e.target.value; haptic("light"); draw(); });
+        $("lq").addEventListener("input", (e) => { lotsQuery = e.target.value; lotsPage = 1; draw(); });
+        $("lots-game").addEventListener("change", (e) => { lotsGame = e.target.value; lotsPage = 1; refreshSubSelect(); haptic("light"); draw(); });
+        $("lots-sort").addEventListener("change", (e) => { lotsSort = e.target.value; lotsPage = 1; haptic("light"); draw(); });
         $("lots-more-btn").addEventListener("click", () => {
             lotsFiltersOpen = !lotsFiltersOpen;
             $("lots-panel").classList.toggle("open", lotsFiltersOpen);
@@ -6601,13 +6793,13 @@
             $("lots-more-btn").setAttribute("aria-expanded", String(lotsFiltersOpen));
             haptic("light");
         });
-        $("lots-sub").addEventListener("change", (e) => { lotsSub = e.target.value; haptic("light"); draw(); });
-        $("lots-auto").addEventListener("change", (e) => { lotsAuto = e.target.value; haptic("light"); draw(); });
-        $("lots-stock").addEventListener("change", (e) => { lotsStock = e.target.value; haptic("light"); draw(); });
+        $("lots-sub").addEventListener("change", (e) => { lotsSub = e.target.value; lotsPage = 1; haptic("light"); draw(); });
+        $("lots-auto").addEventListener("change", (e) => { lotsAuto = e.target.value; lotsPage = 1; haptic("light"); draw(); });
+        $("lots-stock").addEventListener("change", (e) => { lotsStock = e.target.value; lotsPage = 1; haptic("light"); draw(); });
         const svEl = $("lots-server");
-        if (svEl) svEl.addEventListener("change", (e) => { lotsServer = e.target.value; haptic("light"); draw(); });
-        $("lots-pmin").addEventListener("input", (e) => { lotsPriceMin = e.target.value; draw(); });
-        $("lots-pmax").addEventListener("input", (e) => { lotsPriceMax = e.target.value; draw(); });
+        if (svEl) svEl.addEventListener("change", (e) => { lotsServer = e.target.value; lotsPage = 1; haptic("light"); draw(); });
+        $("lots-pmin").addEventListener("input", (e) => { lotsPriceMin = e.target.value; lotsPage = 1; draw(); });
+        $("lots-pmax").addEventListener("input", (e) => { lotsPriceMax = e.target.value; lotsPage = 1; draw(); });
         const ba = $("bulk-all");
         if (ba) ba.addEventListener("click", () => openBulk({ title: "Все игры", lots: flat }, () => renderLots(null, alive, "silent")));
         // режим выбора
@@ -6778,6 +6970,112 @@
         });
     }
 
+    function fmtCalcPrice(v) {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n <= 0) return "";
+        return String(Math.round(n * 100) / 100);
+    }
+
+    function renderBuyerMethods(methods) {
+        if (!Array.isArray(methods) || !methods.length) return "";
+        return methods.map((m) => `<div class="kv-row"><span class="k">${esc(m.name || "—")}</span><span class="v tnum">${money(m.price, m.currency)}</span></div>`).join("");
+    }
+
+    function bindPricePair({ sellerIn, buyerIn, statusEl, methodsWrap, methodsBox, subId, lotId, currency, initialSeller, initialBuyer, onSellerChange }) {
+        let seq = 0;
+        let timer = null;
+        let pending = null;
+        let inflight = null;
+        let syncing = false;
+
+        const setStatus = (html, isErr = false) => {
+            if (!statusEl) return;
+            statusEl.classList.toggle("err", !!isErr);
+            statusEl.innerHTML = html;
+        };
+        const showRatio = (s, b, approx = false) => {
+            const sv = Number(s), bv = Number(b);
+            if (!(sv > 0) || !(bv > 0)) { setStatus(""); return; }
+            const pct = Math.round(((bv / sv) - 1) * 1000) / 10;
+            const sign = pct >= 0 ? "+" : "";
+            const label = approx ? "≈ оценка без ответа FunPay" : "Комиссия FunPay учтена";
+            setStatus(`<span>${label}</span><span class="price-calc-badge tnum">${approx ? "≈ " : ""}${sign}${pct}%</span>`);
+        };
+        showRatio(initialSeller, initialBuyer, false);
+
+        const parseVal = (raw) => {
+            const v = parseFloat(String(raw ?? "").replace(",", "."));
+            return Number.isFinite(v) && v > 0 ? v : null;
+        };
+
+        const runCalc = (mode, val) => {
+            const mySeq = ++seq;
+            setStatus(`<span>Пересчитываю по FunPay…</span>`);
+            const p = api("/api/lots/calc", {
+                method: "POST",
+                body: { subcategory_id: subId || null, lot_id: lotId || null, price: val, mode },
+            }).then((res) => {
+                if (mySeq !== seq || !document.body.contains(sellerIn)) return res;
+                syncing = true;
+                try {
+                    if (mode === "seller") {
+                        if (buyerIn) buyerIn.value = fmtCalcPrice(res.buyer_price);
+                    } else {
+                        sellerIn.value = fmtCalcPrice(res.seller_price);
+                        if (onSellerChange) onSellerChange(res.seller_price);
+                    }
+                } finally {
+                    syncing = false;
+                }
+                showRatio(res.seller_price, res.buyer_price, !!res.approx);
+                if (methodsWrap && Array.isArray(res.methods) && res.methods.length) {
+                    methodsWrap.innerHTML = renderBuyerMethods(res.methods);
+                    if (methodsBox) methodsBox.hidden = false;
+                }
+                return res;
+            }).catch((e) => {
+                if (mySeq === seq && document.body.contains(sellerIn)) {
+                    setStatus(`<span>${esc(e.message || "Не удалось пересчитать цену")}</span>`, true);
+                }
+                return null;
+            }).finally(() => {
+                if (inflight === p) inflight = null;
+            });
+            inflight = p;
+            return p;
+        };
+
+        const schedule = (mode, raw) => {
+            if (syncing) return;
+            const v = parseVal(raw);
+            if (mode === "seller" && onSellerChange) onSellerChange(v);
+            if (timer) { clearTimeout(timer); timer = null; }
+            if (v === null) { pending = null; setStatus(""); return; }
+            pending = { mode, val: v };
+            timer = setTimeout(() => {
+                const cur = pending;
+                pending = null; timer = null;
+                if (cur) runCalc(cur.mode, cur.val);
+            }, 260);
+        };
+
+        sellerIn.addEventListener("input", () => schedule("seller", sellerIn.value));
+        if (buyerIn) buyerIn.addEventListener("input", () => schedule("buyer", buyerIn.value));
+
+        return {
+            flush: async () => {
+                if (timer) { clearTimeout(timer); timer = null; }
+                if (pending) {
+                    const cur = pending;
+                    pending = null;
+                    await runCalc(cur.mode, cur.val);
+                } else if (inflight) {
+                    await inflight;
+                }
+            },
+        };
+    }
+
     /** Окно одного лота: точная цена из редактора, цены для покупателей, вкл/выкл. */
     async function openLotSheet(lot, onChange) {
         haptic();
@@ -6788,6 +7086,8 @@
         try { d = await api(`/api/lots/${lot.id}`); }
         catch (e) { sh.querySelector("#lot-sheet").insertAdjacentHTML("beforeend", errorBox(e)); return; }
         const box = sh.querySelector("#lot-sheet");
+        const initBuyer = d.buyer_price ?? lot.price ?? "";
+        const hasMethods = Array.isArray(d.buyer_prices) && d.buyer_prices.length > 0;
         box.innerHTML = `
             <div class="head"><div style="flex:1;min-width:0"><div class="title" style="font-size:17px;line-height:1.3">${esc(d.title || lot.title)}</div><div class="sub">${esc(d.game || lot.game)} · ${esc(d.subcategory || lot.sub)}</div></div></div>
             <div class="list" style="margin-bottom:10px">
@@ -6795,12 +7095,26 @@
             </div>
             <div class="list">
                 <div class="field">
-                    <label for="ls-price">Ваша цена за 1 шт., ${esc(d.currency)}</label>
-                    <div style="display:flex;gap:8px"><input type="number" inputmode="decimal" step="any" min="0" id="ls-price" value="${esc(d.price ?? "")}" style="flex:1"><button class="btn-sm primary" id="ls-save" style="padding:0 18px">Сохранить</button></div>
+                    <div class="price-pair">
+                        <div class="price-pair-col">
+                            <label for="ls-price">Для вас (получите), ${esc(d.currency)}</label>
+                            <input type="number" inputmode="decimal" step="any" min="0" id="ls-price" value="${esc(d.price ?? "")}">
+                        </div>
+                        <div class="price-pair-col">
+                            <label for="ls-buyer">Для покупателя (витрина), ${esc(d.currency)}</label>
+                            <input type="number" inputmode="decimal" step="any" min="0" id="ls-buyer" value="${esc(initBuyer)}">
+                        </div>
+                    </div>
+                    <div class="price-calc-meta" id="ls-calc-meta"></div>
                     <div id="ls-pwarn" class="price-guard" hidden></div>
-                    <div class="hint">Это цена из редактора лота — столько получите вы. Покупатель видит цену с комиссией FunPay.</div>
+                    <div class="price-save-row"><button class="btn" id="ls-save">${icon("check")}Сохранить цену</button></div>
+                    <div class="hint">Меняйте любое поле — второе пересчитается автоматически. В FunPay сохраняется цена «для вас».</div>
                 </div>
-                ${d.buyer_prices.length ? `<div class="field"><label>Покупатель заплатит</label>${d.buyer_prices.map((m) => `<div class="kv-row"><span class="k">${esc(m.name || "—")}</span><span class="v tnum">${money(m.price, m.currency)}</span></div>`).join("")}<div class="hint">Пересчитается после сохранения новой цены.</div></div>` : ""}
+                <div class="field" id="ls-methods-box" ${hasMethods ? "" : "hidden"}>
+                    <label>Покупатель заплатит</label>
+                    <div id="ls-methods">${renderBuyerMethods(d.buyer_prices)}</div>
+                    <div class="hint">Рассчитано калькулятором FunPay по текущему разделу.</div>
+                </div>
             </div>
             <div style="margin-top:14px">
                 <button class="btn secondary" id="ls-open">${icon("external")}Открыть лот на FunPay</button>
@@ -6820,22 +7134,35 @@
         });
         const priceIn = box.querySelector("#ls-price");
         const pWarn = box.querySelector("#ls-pwarn");
-        const syncPriceWarn = () => {
+        const syncPriceWarn = (val) => {
             if (!pWarn) return;
-            const v = parseFloat(String(priceIn.value).replace(",", "."));
+            const v = val != null ? Number(val) : parseFloat(String(priceIn.value).replace(",", "."));
             const an = priceAnomaly(d.price, v, d.currency);
             if (an) { pWarn.hidden = false; pWarn.className = `price-guard ${an.level}`; pWarn.innerHTML = `${icon("alert")}<span>${esc(an.short)}</span>`; }
             else { pWarn.hidden = true; pWarn.innerHTML = ""; }
         };
-        priceIn.addEventListener("input", syncPriceWarn);
+        const pair = bindPricePair({
+            sellerIn: priceIn,
+            buyerIn: box.querySelector("#ls-buyer"),
+            statusEl: box.querySelector("#ls-calc-meta"),
+            methodsWrap: box.querySelector("#ls-methods"),
+            methodsBox: box.querySelector("#ls-methods-box"),
+            subId: d.subcategory_id || lot.subId || null,
+            lotId: lot.id,
+            currency: d.currency,
+            initialSeller: d.price,
+            initialBuyer: initBuyer,
+            onSellerChange: syncPriceWarn,
+        });
         box.querySelector("#ls-save").addEventListener("click", async (e) => {
             const btn = e.currentTarget;
-            const price = parseFloat(String(priceIn.value).replace(",", "."));
-            if (!(price > 0)) { toast("Укажите цену больше нуля", "err"); return; }
-            const an = priceAnomaly(d.price, price, d.currency);
-            if (an && !(await confirmDialog(an.confirm))) return;
             btn.disabled = true;
             try {
+                await pair.flush();
+                const price = parseFloat(String(priceIn.value).replace(",", "."));
+                if (!(price > 0)) { toast("Укажите цену больше нуля", "err"); return; }
+                const an = priceAnomaly(d.price, price, d.currency);
+                if (an && !(await confirmDialog(an.confirm))) return;
                 const r = await api(`/api/lots/${lot.id}`, { method: "POST", body: { price } });
                 notify("success"); toast(`Цена сохранена: ${money(r.price, d.currency)}`);
                 onChange({ id: lot.id, price: r.price });
@@ -6869,7 +7196,7 @@
     /** Массовое изменение цен / включение лотов в игре или во всех играх. */
     function openBulk(scope, onDone) {
         haptic();
-        const st = { kind: "percent", value: "", round: "2", onlyActive: false };
+        const st = { kind: "percent", value: "", round: "2", onlyActive: false, priceMode: "seller" };
         const KINDS = [["percent", "На %"], ["add", "На сумму"], ["set", "Точная цена"], ["state", "Вкл / выкл"]];
         const cur = (scope.lots[0] && scope.lots[0].currency) || "₽";
         const sh = openSheet(`<div class="detail" id="bulk">
@@ -6898,21 +7225,35 @@
         };
         const renderForm = () => {
             const f = sh.querySelector("#b-form");
+            const noteEl = sh.querySelector("#b-note");
             if (st.kind === "state") {
+                if (noteEl) noteEl.textContent = "Изменение применяется по очереди с небольшой паузой для FunPay.";
                 f.innerHTML = `<div class="field"><div class="segmented" id="b-state">
                     <button data-v="activate" class="${st.value === "activate" ? "active" : ""}">Включить все</button>
                     <button data-v="deactivate" class="${st.value === "deactivate" ? "active" : ""}">Выключить все</button></div></div>`;
                 f.querySelectorAll("[data-v]").forEach((b) => b.addEventListener("click", () => { st.value = b.dataset.v; renderForm(); renderPreview(); }));
                 return;
             }
-            const label = st.kind === "percent" ? "Изменить на, %" : st.kind === "add" ? `Изменить на, ${cur}` : `Новая цена, ${cur}`;
-            const hint = st.kind === "percent" ? "10 — поднять на 10%, −10 — снизить на 10%." : st.kind === "add" ? "50 — прибавить 50, −50 — убавить 50." : "Все выбранные лоты получат одну цену.";
-            f.innerHTML = `<div class="field"><label for="b-val">${label}</label>
+            const isBuyer = st.priceMode === "buyer";
+            if (noteEl) {
+                noteEl.textContent = isBuyer
+                    ? "Цены задаются для витрины (что увидит покупатель). При применении бот автоматически вычтет комиссию FunPay для каждого раздела."
+                    : "Цены считаются от вашей цены в редакторе лота (без комиссии FunPay). Знак ≈ — оценка, точное значение посчитается при применении.";
+            }
+            const label = st.kind === "percent" ? "Изменить на, %" : st.kind === "add" ? `Изменить на, ${cur}` : (isBuyer ? `Цена для покупателя, ${cur}` : `Новая цена, ${cur}`);
+            const hint = st.kind === "percent" ? "10 — поднять на 10%, −10 — снизить на 10%." : st.kind === "add" ? "50 — прибавить 50, −50 — убавить 50." : (isBuyer ? "Все выбранные лоты получат эту цену на витрине." : "Все выбранные лоты получат одну цену.");
+            f.innerHTML = `<div class="field"><label>Какую цену задаём</label><div class="segmented" id="b-pmode">
+                    <button data-pm="seller" class="${!isBuyer ? "active" : ""}">Для вас (получите)</button>
+                    <button data-pm="buyer" class="${isBuyer ? "active" : ""}">Для покупателя (витрина)</button></div></div>
+                <div class="field"><label for="b-val">${label}</label>
                 <input type="number" inputmode="decimal" step="any" id="b-val" value="${esc(st.value)}" placeholder="${st.kind === "set" ? "Например, 199" : "Например, 10"}"><div class="hint">${hint}</div></div>
                 <div class="field"><label>Округление</label><div class="segmented" id="b-round">
                     <button data-r="2" class="${st.round === "2" ? "active" : ""}">До копеек</button>
                     <button data-r="int" class="${st.round === "int" ? "active" : ""}">До целых</button>
                     <button data-r="9" class="${st.round === "9" ? "active" : ""}">…9</button></div></div>`;
+            f.querySelectorAll("[data-pm]").forEach((b) => b.addEventListener("click", () => {
+                st.priceMode = b.dataset.pm; renderForm(); renderPreview(); haptic("light");
+            }));
             const vi = f.querySelector("#b-val");
             vi.addEventListener("input", () => { st.value = vi.value; renderPreview(); });
             f.querySelectorAll("[data-r]").forEach((b) => b.addEventListener("click", () => { st.round = b.dataset.r; renderForm(); renderPreview(); }));
@@ -6923,21 +7264,24 @@
             sh.querySelector("#b-count").textContent = `${t.length} ${plural(t.length, "лот", "лота", "лотов")}`;
             const applyBtn = sh.querySelector("#b-apply");
             let ready = t.length > 0;
+            const isBuyer = st.priceMode === "buyer";
             const rows = t.slice(0, 6).map((l) => {
                 let right;
                 if (st.kind === "state") {
                     if (!st.value) ready = false;
                     right = st.value ? `<span class="badge ${st.value === "activate" ? "closed" : "muted"}">${st.value === "activate" ? "включится" : "выключится"}</span>` : "";
                 } else {
-                    const base = l.my_price;
-                    const exact = st.kind === "set" || l.my_price_exact;
+                    const base = isBuyer ? l.price : l.my_price;
+                    const exact = isBuyer || st.kind === "set" || l.my_price_exact;
                     const v = parseFloat(String(st.value).replace(",", "."));
                     const n = st.kind === "set" ? calc(0) : (base != null ? calc(base) : null);
                     if (isNaN(v) || (n !== null && !(n > 0))) ready = false;
                     const old = base != null ? `<span class="tnum" style="color:var(--muted);text-decoration:line-through;font-size:13px">${num(base)}</span>` : "";
+                    const coef = l.coef || (l.my_price > 0 && l.price > 0 ? l.price / l.my_price : null);
+                    const youHint = isBuyer && n > 0 && coef ? `<span class="bulk-you-sub">вам ≈ ${money(n / coef, l.currency)}</span>` : "";
                     if (isNaN(v)) right = base != null ? `<span class="price tnum">${money(base, l.currency)}</span>` : `<span class="s" style="color:var(--muted)">цена уточняется…</span>`;
                     else if (n === null) right = `<span class="price tnum">${st.kind === "percent" ? `${v > 0 ? "+" : ""}${num(v)}%` : `${v > 0 ? "+" : ""}${money(v, l.currency)}`}</span>`;
-                    else right = `${old}<span class="price tnum" style="color:${n > 0 ? "var(--text)" : "var(--red)"}">${exact ? "" : "≈ "}${money(n, l.currency)}</span>`;
+                    else right = `<div style="display:flex;flex-direction:column;align-items:flex-end"><div style="display:flex;align-items:center;gap:6px">${old}<span class="price tnum" style="color:${n > 0 ? "var(--text)" : "var(--red)"}">${exact ? "" : "≈ "}${money(n, l.currency)}</span></div>${youHint}</div>`;
                 }
                 return `<div class="item no-icon"><div class="body"><div class="t"><span class="txt">${esc(l.title)}</span></div><div class="s">${esc(l.game)}</div></div><div class="right">${right}</div></div>`;
             }).join("");
@@ -6969,7 +7313,7 @@
             try {
                 const fresh = await api("/api/lots");
                 const map = new Map(allLots(fresh.games).map((l) => [l.id, l]));
-                scope.lots.forEach((l) => { const f = map.get(l.id); if (f) { l.my_price = f.my_price; l.my_price_exact = f.my_price_exact; } });
+                scope.lots.forEach((l) => { const f = map.get(l.id); if (f) { l.my_price = f.my_price; l.my_price_exact = f.my_price_exact; l.coef = f.coef; } });
                 if (document.body.contains(sh) && sh.querySelector("#b-preview")) renderPreview();
             } catch (e) {}
         })();
@@ -6980,7 +7324,7 @@
             if (st.kind !== "state") {
                 let dropCnt = 0, spikeCnt = 0, worst = null;
                 for (const l of t) {
-                    const base = l.my_price ?? l.price;
+                    const base = st.priceMode === "buyer" ? l.price : (l.my_price ?? l.price);
                     const n = st.kind === "set" ? calc(0) : (base != null ? calc(base) : null);
                     const an = priceAnomaly(base, n, l.currency || cur);
                     if (an) {
@@ -6994,7 +7338,7 @@
             const what = st.kind === "state" ? (st.value === "activate" ? "Включить" : "Выключить") + ` ${t.length} ${plural(t.length, "лот", "лота", "лотов")}?`
                 : `Изменить цену у ${t.length} ${plural(t.length, "лота", "лотов", "лотов")}? Это займёт около ${Math.max(1, Math.round(t.length * 2.5 / 60))} мин.${guardWarn}`;
             if (!(await confirmDialog(what))) return;
-            const op = st.kind === "state" ? { kind: st.value } : { kind: st.kind, value: st.value, round: st.round };
+            const op = st.kind === "state" ? { kind: st.value } : { kind: st.kind, value: st.value, round: st.round, price_mode: st.priceMode };
             let job;
             try { job = (await api("/api/lots/bulk", { method: "POST", body: { ids: t.map((l) => l.id), op } })).job; }
             catch (e) { toast(e.message, "err"); notify("error"); return; }
@@ -7077,6 +7421,8 @@
 
         let users = d.users;
         let query = "";
+        const BL_PS = [25, 50, 100];
+        let blPage = 1, blPs = lsPageSize("cp_ps_bl", BL_PS, 25);
         const rules = (s.groups.find((g) => g.items[0] && g.items[0].section === "BlockList") || { items: [] }).items;
         const activeRules = rules.filter((r) => r.value);
 
@@ -7113,14 +7459,16 @@
                 listEl.innerHTML = head + emptyBox("users", "Список пуст", "Добавьте ник выше или нажмите «В чёрный список» в карточке заказа");
                 return;
             }
-            listEl.innerHTML = head + search + (items.length ? `<div class="list">${items.map((u) => `
+            const pg = paginate(items, blPage, blPs); blPage = pg.page;
+            listEl.innerHTML = head + search + (items.length ? `<div class="list">${pg.slice.map((u) => `
                 <div class="item">
                     ${buyerAvatar(u)}
                     <div class="body"><div class="t"><span class="txt">${esc(u)}</span></div></div>
                     <button class="btn-sm" data-unban="${esc(u)}">Убрать</button>
-                </div>`).join("")}</div>` : emptyBox("search", "Не найдено", "Попробуйте другой ник"));
+                </div>`).join("")}</div>${pagerHtml("bl", pg, blPs, BL_PS)}` : emptyBox("search", "Не найдено", "Попробуйте другой ник"));
             const qi = $("bl-q");
-            if (qi) qi.addEventListener("input", (e) => { query = e.target.value; const pos = e.target.selectionStart; draw(); const n = $("bl-q"); n.focus(); n.setSelectionRange(pos, pos); });
+            if (qi) qi.addEventListener("input", (e) => { query = e.target.value; blPage = 1; const pos = e.target.selectionStart; draw(); const n = $("bl-q"); n.focus(); n.setSelectionRange(pos, pos); });
+            bindPager(listEl, "bl", (p) => { blPage = p; draw(); }, (s) => { blPs = s; blPage = 1; lsSet("cp_ps_bl", String(s)); draw(); }, listEl);
             listEl.querySelectorAll("[data-unban]").forEach((b) => b.addEventListener("click", async () => {
                 const nick = b.dataset.unban;
                 if (!(await confirmDialog(`Убрать ${nick} из чёрного списка?`))) return;
