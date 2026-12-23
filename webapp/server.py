@@ -212,6 +212,7 @@ class WebApp:
         # (метод, regex пути) -> обработчик(user, match, query, body)
         self.routes: list[tuple[str, re.Pattern, Callable]] = []
         self.lots = LotsService(cardinal)
+        cardinal._webapp_lots = self.lots
         self.chats = ChatsService(cardinal)
         self.chats.install()
         self.stock = StockService(cardinal)

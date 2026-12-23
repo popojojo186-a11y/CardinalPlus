@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("FPC.webapp")
 
 SUBCATS_PATH = "storage/cache/webapp_lot_subcategories.json"
+CACHE_PATH = "storage/cache/webapp_lots_cache.json"
 LIST_TTL = 300
 PROFILE_TTL = 120            # раз во сколько секунд заглядывать в профиль на FunPay за новыми разделами с лотами
 REQUEST_PAUSE = 0.6          # пауза между запросами к FunPay при массовых изменениях
@@ -51,6 +52,10 @@ class LotsService:
         self._list_price: dict[int, tuple[int, float]] = {}   # lot_id -> (subcategory_id, цена в списке)
         self._coef: dict[int, float] = {}
         self._calc_cache: dict[tuple[int, float], tuple[float, tuple]] = {}
+        self._syncing = False
+        self._sync_done = 0
+        self._sync_total = 0
+        self._sync_needed = False
         self._demo = None
         try:
             from webapp import config as webapp_config
@@ -59,6 +64,13 @@ class LotsService:
                 self._demo = DemoAccount()
         except Exception:
             logger.debug("TRACEBACK", exc_info=True)
+        if not self.demo:
+            disk = self._load_disk_cache()
+            if disk is not None:
+                self._cache = (0.0, disk)
+            acc = getattr(self.crd, "account", None)
+            if acc is not None and getattr(acc, "is_initiated", False):
+                self._start_bg_refresh(force=False, delay=4.0)
 
     def _remember_fields(self, lot_id: int, my_price: float | None):
         if my_price is None:
@@ -127,6 +139,13 @@ class LotsService:
                         ids.add(int(sub.id))
             except Exception:
                 logger.debug("TRACEBACK", exc_info=True)
+        with self._lock:
+            if self._cache:
+                for g in self._cache[1].get("games") or []:
+                    for s in g.get("subcategories") or []:
+                        sid = int(s.get("id") or 0)
+                        if sid:
+                            ids.add(sid)
         return ids
 
     def _remember_subcategories(self, ids: set[int]):
@@ -147,39 +166,261 @@ class LotsService:
         self._remember_subcategories(ids)
         self.invalidate()
 
+    # ---------- дисковый кэш и фоновое обновление ----------
+    def _load_disk_cache(self) -> dict | None:
+        if not os.path.exists(CACHE_PATH):
+            return None
+        try:
+            with open(CACHE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("games"), list):
+                for g in data["games"]:
+                    for s in g.get("subcategories") or []:
+                        sid = int(s.get("id") or 0)
+                        for l in s.get("lots") or []:
+                            lid = int(l.get("id") or 0)
+                            if lid and sid and l.get("price") is not None:
+                                self._list_price[lid] = (sid, float(l["price"]))
+                data.setdefault("errors", [])
+                data.setdefault("updated", 0)
+                data["demo"] = False
+                return data
+        except (OSError, ValueError, TypeError):
+            logger.debug("TRACEBACK", exc_info=True)
+        return None
+
+    def _save_disk_cache(self, data: dict) -> None:
+        if self.demo or not isinstance(data, dict):
+            return
+        try:
+            os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
+            slim = {
+                "games": data.get("games") or [],
+                "errors": data.get("errors") or [],
+                "updated": int(data.get("updated") or time.time()),
+                "demo": False,
+            }
+            tmp = CACHE_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(slim, f, ensure_ascii=False)
+            os.replace(tmp, CACHE_PATH)
+        except OSError:
+            logger.debug("TRACEBACK", exc_info=True)
+
+    def _seed_from_profile(self) -> dict:
+        """Быстрое начальное заполнение кэша из профиля Cardinal (без обхода всех подкатегорий)."""
+        prof = getattr(self.crd, "curr_profile", None) or getattr(self.crd, "profile", None)
+        if prof is None and not self.demo:
+            acc = getattr(self.crd, "account", None)
+            if acc is not None and getattr(acc, "is_initiated", False) and getattr(acc, "id", None):
+                try:
+                    prof = acc.get_user(acc.id)
+                except Exception:
+                    logger.debug("TRACEBACK", exc_info=True)
+        games: dict[int, dict] = {}
+        subs_map: dict[int, dict] = {}
+        if prof is not None and hasattr(prof, "get_lots"):
+            try:
+                for l in prof.get_lots() or []:
+                    sub = getattr(l, "subcategory", None)
+                    if sub is None or getattr(sub, "type", None) is not SubCategoryTypes.COMMON:
+                        continue
+                    cat = sub.category
+                    self._list_price[int(l.id)] = (int(sub.id), l.price)
+                    g = games.setdefault(cat.id, {"id": cat.id, "name": cat.name, "position": getattr(cat, "position", 0), "subcategories": []})
+                    if sub.id not in subs_map:
+                        s_obj = {"id": sub.id, "name": sub.name, "lots": []}
+                        subs_map[sub.id] = s_obj
+                        g["subcategories"].append(s_obj)
+                    subs_map[sub.id]["lots"].append({
+                        "id": l.id,
+                        "title": l.description or "Без названия",
+                        "server": l.server, "side": l.side,
+                        "price": l.price, "currency": str(l.currency),
+                        "amount": l.amount, "auto": l.auto, "active": True,
+                        "link": l.public_link,
+                        "edit_link": f"https://funpay.com/lots/offerEdit?offer={l.id}",
+                    })
+            except Exception:
+                logger.debug("TRACEBACK", exc_info=True)
+        result = sorted(games.values(), key=lambda g: g["name"].lower())
+        for g in result:
+            g["subcategories"].sort(key=lambda s: s["name"].lower())
+            all_lots = [l for s in g["subcategories"] for l in s["lots"]]
+            g["total"] = len(all_lots)
+            g["active"] = sum(1 for l in all_lots if l["active"])
+        return {"games": result, "errors": [], "updated": int(time.time()), "demo": self.demo}
+
+    def _patch_cached_lot(self, lot_id: int, *, price: float | None = None, active: bool | None = None) -> None:
+        """Обновляет цену/активность лота прямо в памяти и на диске без сброса всего кэша."""
+        snapshot = None
+        with self._lock:
+            if not self._cache:
+                return
+            data = self._cache[1]
+            hit = False
+            for g in data.get("games") or []:
+                for s in g.get("subcategories") or []:
+                    for l in s.get("lots") or []:
+                        if int(l.get("id") or 0) == int(lot_id):
+                            if active is not None:
+                                l["active"] = bool(active)
+                            if price is not None:
+                                sub_id = int(s.get("id") or 0)
+                                coef = self._coef.get(sub_id)
+                                if coef:
+                                    l["price"] = round(float(price) * coef, 2)
+                                l["my_price"] = price
+                                l["my_price_exact"] = True
+                            hit = True
+                if hit:
+                    all_lots = [l for s in g.get("subcategories") or [] for l in s.get("lots") or []]
+                    g["total"] = len(all_lots)
+                    g["active"] = sum(1 for l in all_lots if l.get("active"))
+            if hit:
+                data["updated"] = int(time.time())
+                snapshot = data
+        if snapshot is not None:
+            self._save_disk_cache(snapshot)
+
+    def _start_bg_refresh(self, force: bool = False, delay: float = 0.0) -> None:
+        if self.demo:
+            return
+        with self._lock:
+            if self._syncing:
+                self._sync_needed = True
+                return
+            self._syncing = True
+            self._sync_done = 0
+            self._sync_total = 0
+            self._sync_needed = False
+        threading.Thread(
+            target=self._bg_refresh_worker,
+            args=(force, delay),
+            daemon=True,
+            name="webapp-lots-sync",
+        ).start()
+
+    def _bg_refresh_worker(self, force: bool, delay: float) -> None:
+        try:
+            if delay > 0:
+                time.sleep(delay)
+            cur_force = force
+            while True:
+                if self.demo:
+                    break
+                fresh = self._load(fresh=cur_force)
+                with self._lock:
+                    self._cache = (time.time(), fresh)
+                    again = self._sync_needed
+                    self._sync_needed = False
+                self._save_disk_cache(fresh)
+                if not again:
+                    break
+                cur_force = False
+                time.sleep(1.0)
+        except Exception:
+            logger.debug("TRACEBACK", exc_info=True)
+        finally:
+            with self._lock:
+                self._syncing = False
+
     # ---------- список ----------
     def invalidate(self):
         with self._lock:
             self._cache = None
 
     def mark_stale(self) -> None:
-        """Список устарел (например, пришёл заказ): при следующем запросе загрузится заново."""
+        """Список устарел (например, пришёл заказ): мгновенно запускаем фоновое обновление."""
         with self._lock:
             if self._cache:
                 self._cache = (0.0, self._cache[1])
+        if not self.demo:
+            self._start_bg_refresh(force=False)
+
+    def _with_prices(self, cached: dict, *, is_stale: bool = False) -> dict:
+        for g in cached.get("games") or []:
+            for s in g.get("subcategories") or []:
+                for l in s.get("lots") or []:
+                    l.update(self._my_price_info(l["id"], s["id"], l["price"]))
+        with self._lock:
+            syncing = self._syncing
+            sync_done = self._sync_done
+            sync_total = self._sync_total
+        return {
+            **cached,
+            "syncing": syncing,
+            "sync_done": sync_done,
+            "sync_total": sync_total,
+            "stale": is_stale,
+        }
 
     def list(self, refresh: bool = False) -> dict:
-        with self._lock:
-            cached = self._cache[1] if (not refresh and self._cache and time.time() - self._cache[0] < LIST_TTL) else None
-        if cached is None:
-            cached = self._load(fresh=refresh)
+        if self.demo:
             with self._lock:
-                self._cache = (time.time(), cached)
-        # «Ваша цена» могла уточниться после загрузки списка — пересчитываем
-        for g in cached["games"]:
-            for s in g["subcategories"]:
-                for l in s["lots"]:
-                    l.update(self._my_price_info(l["id"], s["id"], l["price"]))
-        return cached
+                cached = self._cache[1] if (not refresh and self._cache and time.time() - self._cache[0] < LIST_TTL) else None
+            if cached is None:
+                cached = self._load(fresh=refresh)
+                with self._lock:
+                    self._cache = (time.time(), cached)
+            return self._with_prices(cached, is_stale=False)
+
+        with self._lock:
+            entry = self._cache
+        if entry is None:
+            seeded = self._seed_from_profile()
+            with self._lock:
+                if self._cache is None:
+                    self._cache = (0.0, seeded)
+                entry = self._cache
+        ts, cached = entry
+        is_stale = bool(refresh) or (time.time() - ts >= LIST_TTL)
+        if is_stale:
+            self._start_bg_refresh(force=bool(refresh))
+        return self._with_prices(cached, is_stale=is_stale)
+
+    def flat_lots(self, refresh: bool = False) -> tuple[list[dict], bool]:
+        """Плоский список ВСЕХ лотов из кэша (активных и выключенных) для плагинов."""
+        data = self.list(refresh=refresh)
+        out: list[dict] = []
+        for g in data.get("games") or []:
+            gname = str(g.get("name") or "")
+            for s in g.get("subcategories") or []:
+                sname = str(s.get("name") or "")
+                sid = int(s.get("id") or 0)
+                for l in s.get("lots") or []:
+                    lid = str(l.get("id") or "")
+                    if not lid:
+                        continue
+                    out.append({
+                        "id": lid,
+                        "title": str(l.get("title") or "").strip(),
+                        "game": gname,
+                        "sub": sname,
+                        "sub_id": sid,
+                        "price": l.get("price"),
+                        "currency": str(l.get("currency") or ""),
+                        "active": bool(l.get("active", True)),
+                    })
+        return out, bool(data.get("syncing"))
 
     def _load(self, fresh: bool = False) -> dict:
         acc = self._acc()
-        sub_ids = self._known_subcategories(fresh=fresh)
+        sub_ids = sorted(self._known_subcategories(fresh=fresh))
+        prev_by_sub: dict[int, tuple[dict, dict]] = {}
+        with self._lock:
+            if self._cache:
+                for g in self._cache[1].get("games") or []:
+                    g_meta = {"id": g["id"], "name": g["name"], "position": g.get("position", 0)}
+                    for s in g.get("subcategories") or []:
+                        prev_by_sub[int(s["id"])] = (g_meta, s)
+            self._sync_total = len(sub_ids)
+            self._sync_done = 0
         games: dict[int, dict] = {}
         errors = []
         still_used = set()
         with self._funpay_lock:
-            for idx, sub_id in enumerate(sorted(sub_ids)):
+            for idx, sub_id in enumerate(sub_ids):
                 if idx > 0 and not self.demo:
                     time.sleep(0.45)
                 before_429 = float(getattr(acc, "last_429_err_time", 0) or 0)
@@ -188,9 +429,18 @@ class LotsService:
                 except Exception as e:
                     logger.debug("TRACEBACK", exc_info=True)
                     errors.append(f"подкатегория {sub_id}: {e.__class__.__name__}")
+                    if sub_id in prev_by_sub:
+                        g_meta, prev_s = prev_by_sub[sub_id]
+                        game = games.setdefault(g_meta["id"], {**g_meta, "subcategories": []})
+                        game["subcategories"].append(prev_s)
+                        still_used.add(sub_id)
+                    with self._lock:
+                        self._sync_done = idx + 1
                     continue
                 if not self.demo and float(getattr(acc, "last_429_err_time", 0) or 0) > before_429:
                     time.sleep(3.0)
+                with self._lock:
+                    self._sync_done = idx + 1
                 if not lots:
                     continue
                 still_used.add(sub_id)
@@ -213,7 +463,7 @@ class LotsService:
                     } for l in lots],
                 })
         if still_used and not self.demo:
-            self._remember_subcategories(sub_ids)
+            self._remember_subcategories(set(sub_ids))
         result = sorted(games.values(), key=lambda g: g["name"].lower())
         for g in result:
             g["subcategories"].sort(key=lambda s: s["name"].lower())
@@ -409,7 +659,7 @@ class LotsService:
             validate_price(price)
         with self._funpay_lock:
             old, new, act = self._apply(lot_id, price=price, active=active)
-        self.invalidate()
+        self._patch_cached_lot(lot_id, price=new, active=act)
         return {"id": lot_id, "old_price": old, "price": new, "active": act}
 
     # ---------- удаление ----------
@@ -477,6 +727,7 @@ class LotsService:
 
     def _forget(self, lot_id: int) -> None:
         """Убрать удалённый лот из памяти и из списка, чтобы он сразу пропал в приложении."""
+        snapshot = None
         with self._lock:
             self._my_price.pop(lot_id, None)
             self._list_price.pop(lot_id, None)
@@ -488,6 +739,9 @@ class LotsService:
                     all_lots = [l for s in g["subcategories"] for l in s["lots"]]
                     g["total"], g["active"] = len(all_lots), sum(1 for l in all_lots if l["active"])
                 self._cache[1]["games"] = [g for g in self._cache[1]["games"] if g["total"]]
+                snapshot = self._cache[1]
+        if snapshot is not None:
+            self._save_disk_cache(snapshot)
 
     def delete_one(self, lot_id: int) -> dict:
         with self._funpay_lock:

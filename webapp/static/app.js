@@ -732,6 +732,7 @@
     function render(refresh = false, soft = false) {
         const id = ++renderId;
         stopChatTimers();
+        if (lotsSyncTimer) { clearTimeout(lotsSyncTimer); lotsSyncTimer = null; }
         if (heroResizeObs) { heroResizeObs.disconnect(); heroResizeObs = null; }
         if (pluginFrameObs) { pluginFrameObs.disconnect(); pluginFrameObs = null; }
         document.body.classList.remove("chat-open", "lots-select");
@@ -6619,11 +6620,13 @@
     let lotsPage = 1, lotsPs = lsPageSize("cp_ps_lots", LT_PS, 50);
     const collapsedGames = new Set();
     let lotsData = null;
+    let lotsSyncTimer = null;
 
     const lotMeta = (l) => [l.server, l.side, l.amount != null ? `в наличии ${num(l.amount, 0)}` : "", l.auto ? "автовыдача FunPay" : ""].filter(Boolean).join(" · ");
     const allLots = (games) => games.flatMap((g) => g.subcategories.flatMap((s) => s.lots.map((l) => ({ ...l, game: g.name, gameId: g.id, sub: s.name, subId: s.id }))));
 
     async function renderLots(_, alive, refresh = false) {
+        if (lotsSyncTimer) { clearTimeout(lotsSyncTimer); lotsSyncTimer = null; }
         const head = (sub = "", right = "") => pageHead("Лоты", sub, right);
         if (!alive()) return;
         const onLotsView = !!$view.querySelector("#lots-reload, #lots-sched");
@@ -6634,15 +6637,29 @@
         if (!alive()) return;
         lotsData = d;
 
+        const scheduleLotsPoll = () => {
+            if (!d.syncing) return;
+            lotsSyncTimer = setTimeout(() => {
+                if (!alive()) return;
+                const ae = document.activeElement;
+                if (sheetOpen || document.hidden || (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA"))) {
+                    scheduleLotsPoll();
+                    return;
+                }
+                renderLots(null, alive, false);
+            }, 2500);
+        };
+
         const games = d.games;
         const flat = allLots(games);
         const activeCnt = flat.filter((l) => l.active).length;
+        const syncProg = d.syncing ? (d.sync_total > 0 ? ` · обновляю ${d.sync_done}/${d.sync_total}…` : " · обновляю…") : "";
         if (lotsSel) { const ids = new Set(flat.map((l) => l.id)); [...lotsSel].forEach((id) => { if (!ids.has(id)) lotsSel.delete(id); }); }
         document.body.classList.toggle("lots-select", !!lotsSel && !!flat.length);
         const selBtn = flat.length ? (lotsSel ? `<button class="btn-sm primary" id="sel-done">${icon("check")}Готово</button>`
             : `<button class="btn-sm" id="sel-on" title="Выбрать лоты галочками: поменять цены, включить, выключить или удалить">${icon("check")}Выбрать</button>`) : "";
-        const right = `<div style="display:flex;gap:8px">${selBtn}${flat.length && !lotsSel && isDesktop() ? `<button class="btn-sm primary" id="bulk-all" title="Изменить цены у всех лотов">${icon("coins")}Цены у всех</button>` : ""}<button class="btn-sm" id="lots-sched" title="Расписание: включать и выключать лоты по времени">${icon("clock")}${isDesktop() ? "<span>Расписание</span>" : ""}</button><button class="icon-btn" id="lots-reload" aria-label="Обновить">${icon("refresh")}</button></div>`;
-        const sub = flat.length ? `${flat.length} ${plural(flat.length, "лот", "лота", "лотов")} в ${games.length} ${plural(games.length, "игре", "играх", "играх")} · активно ${activeCnt}` : "";
+        const right = `<div style="display:flex;gap:8px">${selBtn}${flat.length && !lotsSel && isDesktop() ? `<button class="btn-sm primary" id="bulk-all" title="Изменить цены у всех лотов">${icon("coins")}Цены у всех</button>` : ""}<button class="btn-sm" id="lots-sched" title="Расписание: включать и выключать лоты по времени">${icon("clock")}${isDesktop() ? "<span>Расписание</span>" : ""}</button><button class="icon-btn${d.syncing ? " spin" : ""}" id="lots-reload" aria-label="Обновить">${icon("refresh")}</button></div>`;
+        const sub = flat.length ? `${flat.length} ${plural(flat.length, "лот", "лота", "лотов")} в ${games.length} ${plural(games.length, "игре", "играх", "играх")} · активно ${activeCnt}${syncProg}` : "";
 
         const demoBanner = d.demo ? `
             <div class="banner demo-banner">
@@ -6652,6 +6669,13 @@
             </div>` : "";
 
         if (!flat.length) {
+            if (d.syncing) {
+                const sTxt = d.sync_total > 0 ? `Загружаю разделы с FunPay (${d.sync_done}/${d.sync_total})…` : "Загружаю разделы с FunPay…";
+                paint(head(sTxt, right) + sk(44, 12, 14) + sk(36, 14, 12) + sk(260) + sk(200));
+                bindLotsCommon(alive);
+                scheduleLotsPoll();
+                return;
+            }
             paint(head("", right) + stockEntryHtml() + (d.errors.length ? `<div class="error-box" style="margin-bottom:12px">${icon("alert")}<div>Часть данных не загрузилась: ${esc(d.errors.join(", "))}</div></div>` : "") +
                 emptyBox("tag", "Лотов не найдено", "Здесь появятся ваши лоты с FunPay.<br>Если все лоты выключены, добавьте их раздел вручную ниже.") + addSubBlock());
             bindLotsCommon(alive);
@@ -7073,6 +7097,7 @@
             runBulkProgress(sh, job, { title: "Удаление", lots }, () => renderLots(null, alive, "silent"), true);   // не удалённые останутся выбранными
         });
         bindLotsCommon(alive);
+        scheduleLotsPoll();
     }
 
     // ---------- алфавитный указатель (как в контактах телефона) ----------
