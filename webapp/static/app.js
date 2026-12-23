@@ -6547,7 +6547,8 @@
     async function renderLots(_, alive, refresh = false) {
         const head = (sub = "", right = "") => pageHead("Лоты", sub, right);
         if (!alive()) return;
-        if (!lotsData || refresh === true) paint(head("Загружаю лоты с FunPay…") + sk(44, 12, 14) + sk(36, 14, 12) + sk(260) + sk(200));
+        const onLotsView = !!$view.querySelector("#lots-reload, #lots-sched");
+        if (!lotsData || refresh === true || !onLotsView) paint(head("Загружаю лоты с FunPay…") + sk(44, 12, 14) + sk(36, 14, 12) + sk(260) + sk(200));
         let d;
         try { d = await api(`/api/lots${refresh ? "?refresh=1" : ""}`); }
         catch (e) { if (alive()) paint(head() + errorBox(e)); return; }

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("FPC.webapp")
 
 SUBCATS_PATH = "storage/cache/webapp_lot_subcategories.json"
-LIST_TTL = 60
+LIST_TTL = 300
 PROFILE_TTL = 120            # раз во сколько секунд заглядывать в профиль на FunPay за новыми разделами с лотами
 REQUEST_PAUSE = 0.6          # пауза между запросами к FunPay при массовых изменениях
 MAX_BULK = 300
@@ -181,7 +181,7 @@ class LotsService:
         with self._funpay_lock:
             for idx, sub_id in enumerate(sorted(sub_ids)):
                 if idx > 0 and not self.demo:
-                    time.sleep(0.8)
+                    time.sleep(0.45)
                 before_429 = float(getattr(acc, "last_429_err_time", 0) or 0)
                 try:
                     lots = acc.get_my_subcategory_lots(sub_id)
