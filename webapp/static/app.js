@@ -1814,6 +1814,83 @@
     let pluginUpdSettings = null;
     let pluginUpdBusy = false;
 
+    async function openPluginStatsResetSheet() {
+        haptic();
+        const sh = openSheet(`<div class="detail" id="ps-sheet">
+            <div class="head"><div class="ic tint-red" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center">${icon("trash")}</div>
+            <div style="flex:1;min-width:0"><div class="title">Сброс статистики плагинов</div><div class="sub">Выберите плагины, у которых нужно очистить историю</div></div></div>
+            <div id="ps-body">${sk(56)}${sk(56)}${sk(56)}</div></div>`);
+        const body = sh.querySelector("#ps-body");
+        let items = [];
+        try { items = (await api("/api/plugins/stats-summary")).plugins || []; }
+        catch (e) { if (body) body.innerHTML = errorBox(e); return; }
+        if (!document.body.contains(sh)) return;
+        const supported = items.filter((p) => p.supported);
+        const picked = new Set(supported.filter((p) => p.removable > 0).map((p) => p.uuid));
+        if (!supported.length) {
+            body.innerHTML = `<div class="muted" style="padding:18px 4px;text-align:center">Нет плагинов с поддерживаемой статистикой</div>
+                <button type="button" class="btn secondary" id="ps-close">Закрыть</button>`;
+            body.querySelector("#ps-close").addEventListener("click", closeSheet);
+            return;
+        }
+        const renderList = () => {
+            const cnt = picked.size;
+            body.innerHTML = `
+                <div class="hint" style="margin:0 0 10px;line-height:1.45">Настройки, правила, аккаунты, ключи и активные заказы/аренды <b>не затрагиваются</b>.</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+                    <button type="button" class="btn-sm" id="ps-pick-all">Выбрать все с данными</button>
+                    <button type="button" class="btn-sm" id="ps-pick-none">Снять выбор</button>
+                </div>
+                <div class="list" style="max-height:46vh;overflow:auto">${supported.map((p) => `
+                    <label class="item" style="cursor:pointer;display:flex;align-items:center;gap:12px">
+                        <input type="checkbox" data-ps-uuid="${esc(p.uuid)}" ${picked.has(p.uuid) ? "checked" : ""} style="width:18px;height:18px;flex:none;accent-color:var(--red)">
+                        <div class="body" style="min-width:0;flex:1">
+                            <div class="t">${esc(p.icon)} ${esc(p.name)}${p.version ? ` <span class="muted" style="font-weight:500;font-size:12px">v${esc(p.version)}</span>` : ""}</div>
+                            <div class="s" style="color:${p.removable > 0 ? "var(--text-2)" : "var(--muted)"}">${esc(p.summary)}</div>
+                        </div>
+                    </label>`).join("")}</div>
+                <div style="display:flex;gap:8px;margin-top:14px">
+                    <button type="button" class="btn secondary" id="ps-cancel" style="flex:1">Отмена</button>
+                    <button type="button" class="btn danger" id="ps-go" style="flex:2" ${cnt ? "" : "disabled"}>Очистить статистику${cnt ? ` (${cnt})` : ""}</button>
+                </div>`;
+            body.querySelectorAll("[data-ps-uuid]").forEach((cb) => cb.addEventListener("change", () => {
+                if (cb.checked) picked.add(cb.dataset.psUuid); else picked.delete(cb.dataset.psUuid);
+                const go = body.querySelector("#ps-go");
+                if (go) { go.disabled = !picked.size; go.textContent = picked.size ? `Очистить статистику (${picked.size})` : "Очистить статистику"; }
+            }));
+            body.querySelector("#ps-pick-all").addEventListener("click", () => {
+                supported.filter((p) => p.removable > 0).forEach((p) => picked.add(p.uuid));
+                renderList();
+            });
+            body.querySelector("#ps-pick-none").addEventListener("click", () => { picked.clear(); renderList(); });
+            body.querySelector("#ps-cancel").addEventListener("click", closeSheet);
+            body.querySelector("#ps-go").addEventListener("click", async (e) => {
+                const btn = e.currentTarget;
+                if (!picked.size) return;
+                const ok = await confirmSheet({
+                    title: "Очистить статистику?",
+                    text: `Выбрано плагинов: ${picked.size}. Завершённая история заказов/аренд и счётчики будут удалены без возможности восстановления.`,
+                    okText: "Да, очистить",
+                    danger: true,
+                });
+                if (!ok) return;
+                btn.disabled = true;
+                try {
+                    const r = await api("/api/plugins/reset-stats", { method: "POST", body: { uuids: [...picked] } });
+                    closeSheet();
+                    notify("success");
+                    toast(`Статистика очищена: плагинов ${r.cleared_plugins}, удалено записей ${r.total_removed}`);
+                    render(true);
+                } catch (err) {
+                    toast(err.message, "err");
+                    notify("error");
+                    btn.disabled = false;
+                }
+            });
+        };
+        renderList();
+    }
+
     async function openPluginUpdatesSheet(onSaved) {
         let st = pluginUpdSettings || {};
         try { st = await api("/api/plugins/updates/settings"); pluginUpdSettings = st; } catch (e) {}
@@ -1894,6 +1971,7 @@
         const all = d.plugins || [];
         const headRight = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             ${all.length ? `<button type="button" class="btn-sm" id="pl-check-upd" title="Проверить обновления в SqeyeShop">${icon("refresh")}<span>${desk ? "Проверить обновления" : "Обновления"}</span></button>` : ""}
+            ${all.length ? `<button type="button" class="btn-sm" id="pl-reset-stats" title="Сбросить статистику выбранных плагинов">${icon("trash")}<span>${desk ? "Статистика" : "Сброс"}</span></button>` : ""}
             ${installBtn(!desk)}
             <button class="icon-btn" id="pl-reload" title="Обновить список" aria-label="Обновить">${icon("refresh")}</button></div>`;
 
@@ -2083,6 +2161,7 @@
             try { await runPluginCheckUpdates(() => { if (alive()) { renderUpdBanner(); drawAll(); } }); }
             finally { if (btn) btn.disabled = false; }
         });
+        if ($("pl-reset-stats")) $("pl-reset-stats").addEventListener("click", () => openPluginStatsResetSheet());
         const devTitle = document.querySelector(".page-head h1");
         if (devTitle) {
             let devClicks = 0, devTimer = null;

@@ -1704,6 +1704,19 @@ class WebApp:
             except plugin_updater.UpdateError as e:
                 raise ApiError(str(e), 400)
 
+        @self.route("GET", "/api/plugins/stats-summary")
+        def plugin_stats_summary(user, m, q, body):
+            from webapp import plugin_stats
+            return {"plugins": plugin_stats.summarize_plugins(crd)}
+
+        @self.route("POST", "/api/plugins/reset-stats")
+        def plugin_stats_reset(user, m, q, body):
+            from webapp import plugin_stats
+            try:
+                return plugin_stats.reset_plugins(crd, body.get("uuids") or [])
+            except ValueError as e:
+                raise ApiError(str(e), 400)
+
         @self.route("POST", "/api/plugins/inspect")
         def plugin_inspect(user, m, q, body):
             from webapp import plugin_installer
