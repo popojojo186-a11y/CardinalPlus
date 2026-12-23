@@ -342,68 +342,97 @@ class Cardinal(object):
     # Прочее
     def raise_lots(self) -> int:
         """
-        Пытается поднять лоты.
+        Пытается поднять не более одной категории лотов за вызов (плавное поднятие, анти-429).
 
         :return: предположительное время (Unix timestamp), когда нужно снова запустить данную функцию.
         """
         if not self.curr_profile:
             return int(time.time()) + 10
 
+        now = time.time()
+        last_429 = float(getattr(self.account, "last_429_err_time", 0) or 0)
+        if last_429 and (now - last_429) < 35:
+            return int(last_429 + 35) + 1
+
         # Время следующего вызова функции (по умолчанию - бесконечность).
         next_call = float("inf")
+        seen_cats: set[int] = set()
+        due_cats: list[tuple[float, int, types.Category]] = []
 
         for subcat in sorted(list(self.curr_profile.get_sorted_lots(2).keys()), key=lambda x: x.category.position):
             if subcat.type is SubCategoryTypes.CURRENCY:
                 continue
-            # Если id категории текущей подкатегории уже находится в self.raise_time, но время поднятия подкатегорий
-            # данной категории еще не настало - пропускаем эту подкатегорию.
-            if (saved_time := self.raise_time.get(subcat.category.id)) and saved_time > int(time.time()):
-                # Если записанное в self.raise_time время больше текущего времени
-                # обновляем время next_call'а на записанное время.
+            cat = subcat.category
+            if cat.id in seen_cats:
+                continue
+            seen_cats.add(cat.id)
+            # Если id категории уже находится в self.raise_time, но время поднятия
+            # данной категории еще не настало - пропускаем ее.
+            saved_time = self.raise_time.get(cat.id)
+            if saved_time and saved_time > int(now):
                 next_call = saved_time if saved_time < next_call else next_call
                 continue
+            due_cats.append((float(saved_time or 0), cat.position, cat))
 
-            # В любом другом случае пытаемся поднять лоты всех категорий, относящихся к игре
-            self.run_handlers(self.pre_lots_raise_handlers, (self, subcat.category))
-            raise_ok = False
-            error_text = ""
-            time_delta = ""
-            try:
-                wait_time = self.account.raise_lots(subcat.category.id)
-                logger.info(_("crd_lots_raised", subcat.category.name))
-                raise_ok = True
-                last_time = self.raised_time.get(subcat.category.id)
-                self.raised_time[subcat.category.id] = new_time = int(time.time())  # locale
-                time_delta = "" if not last_time else f" Последнее поднятие: {cardinal_tools.time_to_str(new_time - last_time)} назад."
-                error_text = f"Подождите {cardinal_tools.time_to_str(wait_time)}."
-            except FunPayAPI.exceptions.RaiseError as e:
-                if e.error_message is not None:
-                    error_text = e.error_message
-                if e.wait_time is not None:
-                    logger.warning(_("crd_raise_time_err", subcat.category.name, error_text,
-                                     cardinal_tools.time_to_str(e.wait_time)))
-                    wait_time = e.wait_time
-                else:
-                    logger.error(_("crd_raise_unexpected_err", subcat.category.name))
-                    time.sleep(10)
-                    wait_time = 10
-            except Exception as e:
-                t = 10
-                if isinstance(e, FunPayAPI.exceptions.RequestFailedError) and e.status_code in (503, 403, 429):
-                    logger.warning(_("crd_raise_status_code_err", e.status_code, subcat.category.name))
-                    t = 60
-                else:
-                    logger.error(_("crd_raise_unexpected_err", subcat.category.name))
-                logger.debug("TRACEBACK", exc_info=True)
-                time.sleep(t)
-                wait_time = t
-            time.sleep(2)
-            next_time = time.time() + wait_time + 1
-            self.raise_time[subcat.category.id] = next_time
-            next_call = next_time if next_time < next_call else next_call
-            if raise_ok:
-                self.run_handlers(self.post_lots_raise_handlers, (self, subcat.category, error_text + time_delta))
-        return next_call if next_call < float("inf") else int(time.time()) + 10
+        if not due_cats:
+            return int(next_call) if next_call < float("inf") else int(now) + 10
+
+        due_cats.sort(key=lambda item: (item[0], item[1]))
+        cat = due_cats[0][2]
+
+        self.run_handlers(self.pre_lots_raise_handlers, (self, cat))
+        raise_ok = False
+        rate_limited = False
+        error_text = ""
+        time_delta = ""
+        wait_time = 60
+        try:
+            raw_wait = self.account.raise_lots(cat.id)
+            wait_time = raw_wait if isinstance(raw_wait, (int, float)) and raw_wait > 0 else 3600
+            logger.info(_("crd_lots_raised", cat.name))
+            raise_ok = True
+            last_time = self.raised_time.get(cat.id)
+            self.raised_time[cat.id] = new_time = int(time.time())  # locale
+            time_delta = "" if not last_time else f" Последнее поднятие: {cardinal_tools.time_to_str(new_time - last_time)} назад."
+            error_text = f"Подождите {cardinal_tools.time_to_str(wait_time)}."
+        except FunPayAPI.exceptions.RaiseError as e:
+            if e.error_message is not None:
+                error_text = e.error_message
+            if e.wait_time is not None:
+                logger.warning(_("crd_raise_time_err", cat.name, error_text,
+                                 cardinal_tools.time_to_str(e.wait_time)))
+                wait_time = e.wait_time
+            else:
+                logger.error(_("crd_raise_unexpected_err", cat.name))
+                wait_time = 60
+        except Exception as e:
+            if isinstance(e, FunPayAPI.exceptions.RequestFailedError) and e.status_code in (503, 403, 429):
+                logger.warning(_("crd_raise_status_code_err", e.status_code, cat.name))
+                wait_time = 120
+                rate_limited = True
+            else:
+                logger.error(_("crd_raise_unexpected_err", cat.name))
+                wait_time = 30
+            logger.debug("TRACEBACK", exc_info=True)
+
+        if float(getattr(self.account, "last_429_err_time", 0) or 0) > last_429:
+            rate_limited = True
+
+        jitter = random.randint(15, 60) if raise_ok else random.randint(5, 25)
+        next_time = time.time() + wait_time + jitter
+        self.raise_time[cat.id] = next_time
+        if raise_ok:
+            self.run_handlers(self.post_lots_raise_handlers, (self, cat, error_text + time_delta))
+
+        if len(due_cats) > 1:
+            if rate_limited:
+                gap = random.randint(60, 90)
+            elif raise_ok:
+                gap = random.randint(20, 35)
+            else:
+                gap = random.randint(8, 14)
+            return int(time.time()) + gap
+        return int(min(next_call, next_time))
 
     def get_order_from_object(self, obj: types.OrderShortcut | types.Message | types.ChatShortcut,
                               order_id: str | None = None) -> None | types.Order:
@@ -683,7 +712,7 @@ class Cardinal(object):
                 if delay <= 0:
                     time.sleep(1)
                     continue
-                time.sleep(delay)
+                time.sleep(min(delay, 30))
             except Exception:
                 logger.debug("TRACEBACK", exc_info=True)
                 time.sleep(10)

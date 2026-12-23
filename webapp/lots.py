@@ -179,13 +179,18 @@ class LotsService:
         errors = []
         still_used = set()
         with self._funpay_lock:
-            for sub_id in sorted(sub_ids):
+            for idx, sub_id in enumerate(sorted(sub_ids)):
+                if idx > 0 and not self.demo:
+                    time.sleep(0.8)
+                before_429 = float(getattr(acc, "last_429_err_time", 0) or 0)
                 try:
                     lots = acc.get_my_subcategory_lots(sub_id)
                 except Exception as e:
                     logger.debug("TRACEBACK", exc_info=True)
                     errors.append(f"подкатегория {sub_id}: {e.__class__.__name__}")
                     continue
+                if not self.demo and float(getattr(acc, "last_429_err_time", 0) or 0) > before_429:
+                    time.sleep(3.0)
                 if not lots:
                     continue
                 still_used.add(sub_id)
