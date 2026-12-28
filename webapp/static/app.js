@@ -733,6 +733,7 @@
         const id = ++renderId;
         stopChatTimers();
         if (lotsSyncTimer) { clearTimeout(lotsSyncTimer); lotsSyncTimer = null; }
+        if (lotsRaiseTimer) { clearInterval(lotsRaiseTimer); lotsRaiseTimer = null; }
         if (heroResizeObs) { heroResizeObs.disconnect(); heroResizeObs = null; }
         if (pluginFrameObs) { pluginFrameObs.disconnect(); pluginFrameObs = null; }
         document.body.classList.remove("chat-open", "lots-select");
@@ -3079,7 +3080,8 @@
         }
         const scr = stack.length ? stack[stack.length - 1].type : currentTab;
         if (old && d.v.chats !== old.chats && scr !== "chats" && scr !== "chat") loadChats().catch(() => {});
-        if (scr === "lots" && lotsSel) return;   // идёт выбор лотов галочками — не мешаем
+        if (old && d.v.raise !== old.raise && scr === "lots") refreshRaiseTimersQuietly();
+        if (scr === "lots" && (lotsSel || (lotsData && lotsData.syncing))) return;   // идёт выбор лотов галочками или фоновая синхронизация — не мешаем
         const keys = PULSE_KEYS[scr];
         if (!keys) return;
         const changed = old && keys.some((k) => d.v[k] !== old[k]);
@@ -6621,45 +6623,205 @@
     const collapsedGames = new Set();
     let lotsData = null;
     let lotsSyncTimer = null;
+    let lotsRaiseTimer = null;
+    let lotsRaiseSkew = 0;      // Date.now()/1000 - server_time
+    let lotsRaiseRefreshAt = 0;
+    let lotsRaiseRefreshBusy = false;
+
+    const stripRaiseFields = (games) => (games || []).map(({ next_raise, last_raise, ...rest }) => rest);
+    const fmtRaiseDuration = (sec) => {
+        const s = Math.max(0, Math.floor(sec));
+        if (s >= 3600) {
+            const h = Math.floor(s / 3600);
+            const m = Math.floor((s % 3600) / 60);
+            return m ? `${h} ч ${m} м` : `${h} ч`;
+        }
+        if (s >= 60) {
+            const m = Math.floor(s / 60);
+            const rem = s % 60;
+            return `${m} м ${String(rem).padStart(2, "0")} с`;
+        }
+        return `${s} с`;
+    };
+    const fmtClockTime = (unixSec) => new Date(unixSec * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    const computeRaiseView = (tsStr, autoOn, activeCnt, nowSec, forSheet = false) => {
+        if (!(Number(activeCnt) > 0)) {
+            return forSheet
+                ? { hidden: false, cls: "off", text: "Лот выключен", pending: false }
+                : { hidden: true, cls: "", text: "", pending: false };
+        }
+        if (!autoOn) {
+            return forSheet
+                ? { hidden: false, cls: "off", text: "Выключено", pending: false }
+                : { hidden: true, cls: "off", text: "", pending: false };
+        }
+        if (tsStr !== "" && tsStr != null && !Number.isNaN(Number(tsStr))) {
+            const left = Math.ceil(Number(tsStr) - nowSec);
+            if (left > 0) return { hidden: false, cls: left <= 300 ? "soon" : "", text: `через ${fmtRaiseDuration(left)}`, pending: false };
+            return { hidden: false, cls: "soon", text: "скоро…", pending: true };
+        }
+        return { hidden: false, cls: "soon", text: "в очереди…", pending: true };
+    };
+    const raisePillHtml = (g, autoRaise) => {
+        const nowSec = Date.now() / 1000 - lotsRaiseSkew;
+        const v = computeRaiseView(g.next_raise ?? "", autoRaise, g.active, nowSec, false);
+        const tip = g.last_raise ? `Последнее поднятие в ${fmtClockTime(g.last_raise)}` : "Время до автоподнятия категории на FunPay";
+        return `<span class="raise-pill${v.cls ? " " + v.cls : ""}" data-raise-game="${g.id}" data-raise-ts="${g.next_raise ?? ""}" data-raise-active="${g.active}" data-raise-auto="${autoRaise ? "1" : "0"}" title="${esc(tip)}"${v.hidden ? " hidden" : ""}>${icon("up")}<span class="rp-txt tnum">${esc(v.text)}</span></span>`;
+    };
+    const applyRaiseDataInPlace = (data) => {
+        if (!data) return;
+        if (data.server_time) lotsRaiseSkew = Date.now() / 1000 - data.server_time;
+        const autoOn = data.auto_raise !== false;
+        const byGame = new Map();
+        for (const g of data.games || []) byGame.set(String(g.id), g);
+        if (lotsData) {
+            lotsData.auto_raise = data.auto_raise;
+            lotsData.server_time = data.server_time;
+            for (const g of lotsData.games || []) {
+                const ng = byGame.get(String(g.id));
+                if (ng) { g.next_raise = ng.next_raise; g.last_raise = ng.last_raise; }
+            }
+        }
+        document.querySelectorAll("[data-raise-game]").forEach((el) => {
+            el.dataset.raiseAuto = autoOn ? "1" : "0";
+            const g = byGame.get(String(el.dataset.raiseGame));
+            if (g) {
+                el.dataset.raiseTs = g.next_raise != null ? String(g.next_raise) : "";
+                if (g.last_raise && el.dataset.raiseSheet !== "1") {
+                    el.title = `Последнее поднятие в ${fmtClockTime(g.last_raise)}`;
+                }
+            }
+        });
+        tickRaisePills(false);
+    };
+    async function refreshRaiseTimersQuietly() {
+        if (lotsRaiseRefreshBusy || document.hidden || (lotsData && lotsData.syncing)) return;
+        lotsRaiseRefreshBusy = true;
+        lotsRaiseRefreshAt = Date.now();
+        try {
+            const next = await api("/api/lots");
+            applyRaiseDataInPlace(next);
+        } catch (e) {}
+        finally { lotsRaiseRefreshBusy = false; }
+    }
+    const tickRaisePills = (allowRefresh = true) => {
+        const nowSec = Date.now() / 1000 - lotsRaiseSkew;
+        let needsRefresh = false;
+        document.querySelectorAll("[data-raise-ts]").forEach((el) => {
+            const forSheet = el.dataset.raiseSheet === "1";
+            const v = computeRaiseView(el.dataset.raiseTs, el.dataset.raiseAuto === "1", Number(el.dataset.raiseActive || 0), nowSec, forSheet);
+            el.hidden = !!v.hidden;
+            el.classList.toggle("soon", v.cls === "soon");
+            el.classList.toggle("off", v.cls === "off");
+            const txt = el.querySelector(".rp-txt");
+            if (txt && txt.textContent !== v.text) txt.textContent = v.text;
+            if (v.pending && !v.hidden) needsRefresh = true;
+        });
+        if (allowRefresh && needsRefresh && Date.now() - lotsRaiseRefreshAt > 15000) {
+            refreshRaiseTimersQuietly();
+        }
+    };
 
     const lotMeta = (l) => [l.server, l.side, l.amount != null ? `в наличии ${num(l.amount, 0)}` : "", l.auto ? "автовыдача FunPay" : ""].filter(Boolean).join(" · ");
     const allLots = (games) => games.flatMap((g) => g.subcategories.flatMap((s) => s.lots.map((l) => ({ ...l, game: g.name, gameId: g.id, sub: s.name, subId: s.id }))));
 
-    async function renderLots(_, alive, refresh = false) {
+    async function renderLots(_, alive, refresh = false, preloaded = null) {
         if (lotsSyncTimer) { clearTimeout(lotsSyncTimer); lotsSyncTimer = null; }
+        if (lotsRaiseTimer) { clearInterval(lotsRaiseTimer); lotsRaiseTimer = null; }
         const head = (sub = "", right = "") => pageHead("Лоты", sub, right);
         if (!alive()) return;
+        const isHardRefresh = refresh === true;
+        const isSilent = refresh === "silent";
         const onLotsView = !!$view.querySelector("#lots-reload, #lots-sched");
-        if (!lotsData || refresh === true || !onLotsView) paint(head("Загружаю лоты с FunPay…") + sk(44, 12, 14) + sk(36, 14, 12) + sk(260) + sk(200));
+        if (!preloaded && (!lotsData || isHardRefresh || !onLotsView)) paint(head("Загружаю лоты с FunPay…") + sk(44, 12, 14) + sk(36, 14, 12) + sk(260) + sk(200));
         let d;
-        try { d = await api(`/api/lots${refresh ? "?refresh=1" : ""}`); }
-        catch (e) { if (alive()) paint(head() + errorBox(e)); return; }
+        if (preloaded) {
+            d = preloaded;
+        } else {
+            try { d = await api(`/api/lots${isHardRefresh ? "?refresh=1" : ""}`); }
+            catch (e) { if (alive()) paint(head() + errorBox(e)); return; }
+        }
         if (!alive()) return;
         lotsData = d;
+        if (d.server_time) lotsRaiseSkew = Date.now() / 1000 - d.server_time;
 
-        const scheduleLotsPoll = () => {
-            if (!d.syncing) return;
-            lotsSyncTimer = setTimeout(() => {
+        let baselineGamesJson = JSON.stringify(stripRaiseFields(d.games));
+        const fmtLotsSub = (data) => {
+            const fl = allLots(data.games || []);
+            const act = fl.filter((l) => l.active).length;
+            const autoOff = data.auto_raise === false ? " · автоподнятие выкл." : "";
+            const prog = data.syncing ? (data.sync_total > 0 ? ` · обновляю ${data.sync_done}/${data.sync_total}…` : " · обновляю…") : "";
+            return fl.length ? `${fl.length} ${plural(fl.length, "лот", "лота", "лотов")} в ${(data.games || []).length} ${plural((data.games || []).length, "игре", "играх", "играх")} · активно ${act}${autoOff}${prog}` : "";
+        };
+        const isLotsBusy = () => {
+            const ae = document.activeElement;
+            const editing = ae && ae !== document.body && $view.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName);
+            return !!(sheetOpen || document.querySelector(".sheet") || lotsSel || editing);
+        };
+        let pendingApply = null;
+        const scheduleLotsPoll = (delay = 3000) => {
+            if (!pendingApply && (!lotsData || !lotsData.syncing)) return;
+            lotsSyncTimer = setTimeout(async () => {
                 if (!alive()) return;
-                const ae = document.activeElement;
-                if (sheetOpen || document.hidden || (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA"))) {
-                    scheduleLotsPoll();
+                if (pendingApply) {
+                    if (isLotsBusy()) {
+                        scheduleLotsPoll(1500);
+                        return;
+                    }
+                    const ready = pendingApply;
+                    pendingApply = null;
+                    renderLots(null, alive, "silent", ready);
                     return;
                 }
-                renderLots(null, alive, false);
-            }, 2500);
+                if (document.hidden) {
+                    scheduleLotsPoll(delay);
+                    return;
+                }
+                let next;
+                try { next = await api("/api/lots"); }
+                catch (e) { if (alive()) scheduleLotsPoll(delay); return; }
+                if (!alive()) return;
+                lotsData = next;
+                applyRaiseDataInPlace(next);
+                const nextFlat = allLots(next.games || []);
+                const subEl = $view.querySelector(".page-head .sub");
+                const reloadBtn = $view.querySelector("#lots-reload");
+                if (!d.games || !allLots(d.games).length) {
+                    if (!nextFlat.length && next.syncing) {
+                        if (subEl) subEl.textContent = next.sync_total > 0 ? `Загружаю разделы с FunPay (${next.sync_done}/${next.sync_total})…` : "Загружаю разделы с FunPay…";
+                        scheduleLotsPoll(2500);
+                        return;
+                    }
+                    renderLots(null, alive, "silent", next);
+                    return;
+                }
+                if (subEl) subEl.textContent = fmtLotsSub(next);
+                if (next.syncing) {
+                    if (reloadBtn) reloadBtn.classList.add("spin");
+                    scheduleLotsPoll(3000);
+                    return;
+                }
+                if (reloadBtn) reloadBtn.classList.remove("spin");
+                if (JSON.stringify(stripRaiseFields(next.games)) !== baselineGamesJson) {
+                    if (isLotsBusy()) {
+                        pendingApply = next;
+                        scheduleLotsPoll(1500);
+                        return;
+                    }
+                    renderLots(null, alive, "silent", next);
+                }
+            }, delay);
         };
 
         const games = d.games;
         const flat = allLots(games);
         const activeCnt = flat.filter((l) => l.active).length;
-        const syncProg = d.syncing ? (d.sync_total > 0 ? ` · обновляю ${d.sync_done}/${d.sync_total}…` : " · обновляю…") : "";
         if (lotsSel) { const ids = new Set(flat.map((l) => l.id)); [...lotsSel].forEach((id) => { if (!ids.has(id)) lotsSel.delete(id); }); }
         document.body.classList.toggle("lots-select", !!lotsSel && !!flat.length);
         const selBtn = flat.length ? (lotsSel ? `<button class="btn-sm primary" id="sel-done">${icon("check")}Готово</button>`
             : `<button class="btn-sm" id="sel-on" title="Выбрать лоты галочками: поменять цены, включить, выключить или удалить">${icon("check")}Выбрать</button>`) : "";
         const right = `<div style="display:flex;gap:8px">${selBtn}${flat.length && !lotsSel && isDesktop() ? `<button class="btn-sm primary" id="bulk-all" title="Изменить цены у всех лотов">${icon("coins")}Цены у всех</button>` : ""}<button class="btn-sm" id="lots-sched" title="Расписание: включать и выключать лоты по времени">${icon("clock")}${isDesktop() ? "<span>Расписание</span>" : ""}</button><button class="icon-btn${d.syncing ? " spin" : ""}" id="lots-reload" aria-label="Обновить">${icon("refresh")}</button></div>`;
-        const sub = flat.length ? `${flat.length} ${plural(flat.length, "лот", "лота", "лотов")} в ${games.length} ${plural(games.length, "игре", "играх", "играх")} · активно ${activeCnt}${syncProg}` : "";
+        const sub = fmtLotsSub(d);
 
         const demoBanner = d.demo ? `
             <div class="banner demo-banner">
@@ -6708,6 +6870,9 @@
             ["active_first", "Сначала активные"],
         ];
         const chips = [["", "Все", flat.length], ["on", "Активные", activeCnt], ["off", "Выключенные", flat.length - activeCnt]];
+        if ((isSilent || preloaded) && onLotsView && !quiet) {
+            quiet = { id: renderId, y: window.scrollY, first: false };
+        }
         paint(`${head(sub, right)}${demoBanner}${stockEntryHtml()}
             <div class="lots-bar">
                 <label class="search">${icon("search")}<input id="lq" type="search" placeholder="Поиск по названию, игре, разделу, серверу" value="${esc(lotsQuery)}" autocomplete="off"></label>
@@ -6954,6 +7119,7 @@
                             <button class="game-t" data-collapse="${g.id}">
                                 <div class="g-ic" style="background:${gameGradient(g.name)}">${esc((g.name || "?")[0].toUpperCase())}</div>
                                 <div style="min-width:0;flex:1"><div class="t">${esc(g.name)}</div><div class="s">активно ${g.active} из ${g.total}${hasFilter && gIds.length !== g.total ? ` · показано ${gIds.length}` : ""}</div></div>
+                                ${raisePillHtml(g, d.auto_raise !== false)}
                                 <span class="chev rot">${icon("chevron")}</span>
                             </button>
                             ${lotsSel ? "" : `<button class="btn-sm" data-bulk-game="${g.id}">${icon("coins")}Цены</button>`}
@@ -7014,7 +7180,9 @@
                     if (upd.price != null) { renderLots(null, alive, "silent"); return; }  // цена на витрине пересчитается FunPay
                     const l = findLot(games, upd.id);
                     if (l) l.active = upd.active ?? l.active;
-                    recount(games); draw();
+                    recount(games);
+                    baselineGamesJson = JSON.stringify(stripRaiseFields(games));
+                    draw();
                 });
             }));
             listEl.querySelectorAll("[data-lot-active]").forEach((inp) => inp.addEventListener("change", async () => {
@@ -7029,9 +7197,12 @@
                     if (l) l.active = r.active;
                     row.classList.toggle("off", !r.active);
                     recount(games);
+                    baselineGamesJson = JSON.stringify(stripRaiseFields(games));
                     const gEl = row.closest(".game");
                     const g = games.find((x) => x.id === +gEl.dataset.game);
                     gEl.querySelector(".game-t .s").textContent = `активно ${g.active} из ${g.total}`;
+                    const rp = gEl.querySelector("[data-raise-game]");
+                    if (rp) { rp.dataset.raiseActive = String(g.active); tickRaisePills(false); }
                     toast(r.active ? "Лот включён" : "Лот выключен");
                 } catch (e) { inp.checked = !inp.checked; toast(e.message, "err"); notify("error"); }
                 finally { inp.disabled = false; }
@@ -7065,9 +7236,9 @@
         if (ba) ba.addEventListener("click", () => openBulk({ title: "Все игры", lots: flat }, () => renderLots(null, alive, "silent")));
         // режим выбора
         const so = $("sel-on");
-        if (so) so.addEventListener("click", () => { haptic(); lotsSel = new Set(); renderLots(null, alive); });
+        if (so) so.addEventListener("click", () => { haptic(); lotsSel = new Set(); renderLots(null, alive, "silent", lotsData); });
         const sd = $("sel-done");
-        if (sd) sd.addEventListener("click", () => { haptic(); lotsSel = null; document.body.classList.remove("lots-select"); renderLots(null, alive); });
+        if (sd) sd.addEventListener("click", () => { haptic(); lotsSel = null; document.body.classList.remove("lots-select"); renderLots(null, alive, "silent", lotsData); });
         const sall = $("sel-all");
         if (sall) sall.addEventListener("click", () => {
             const allOn = visible.length && visible.every((id) => lotsSel.has(id));
@@ -7098,6 +7269,11 @@
         });
         bindLotsCommon(alive);
         scheduleLotsPoll();
+        tickRaisePills(false);
+        lotsRaiseTimer = setInterval(() => {
+            if (!alive()) { clearInterval(lotsRaiseTimer); lotsRaiseTimer = null; return; }
+            if (!document.hidden) tickRaisePills(true);
+        }, 1000);
     }
 
     // ---------- алфавитный указатель (как в контактах телефона) ----------
@@ -7348,12 +7524,21 @@
         try { d = await api(`/api/lots/${lot.id}`); }
         catch (e) { sh.querySelector("#lot-sheet").insertAdjacentHTML("beforeend", errorBox(e)); return; }
         const box = sh.querySelector("#lot-sheet");
+        if (d.server_time) lotsRaiseSkew = Date.now() / 1000 - d.server_time;
+        const rv = computeRaiseView(d.next_raise ?? "", d.auto_raise !== false, d.active ? 1 : 0, Date.now() / 1000 - lotsRaiseSkew, true);
         const initBuyer = d.buyer_price ?? lot.price ?? "";
         const hasMethods = Array.isArray(d.buyer_prices) && d.buyer_prices.length > 0;
         box.innerHTML = `
             <div class="head"><div style="flex:1;min-width:0"><div class="title" style="font-size:17px;line-height:1.3">${esc(d.title || lot.title)}</div><div class="sub">${esc(d.game || lot.game)} · ${esc(d.subcategory || lot.sub)}</div></div></div>
             <div class="list" style="margin-bottom:10px">
                 <div class="item no-icon"><div class="body"><div class="t">Лот активен</div><div class="s">Выключенный лот не виден покупателям</div></div>${sw('id="ls-active"', d.active)}</div>
+                <div class="item no-icon">
+                    <div class="body">
+                        <div class="t">Поднятие лота</div>
+                        <div class="s">Общий таймер игры «${esc(d.game || lot.game)}»${d.last_raise ? ` · был в ${esc(fmtClockTime(d.last_raise))}` : ""}</div>
+                    </div>
+                    <span class="raise-pill${rv.cls ? " " + rv.cls : ""}" id="ls-raise-pill" data-raise-sheet="1" data-raise-game="${esc(d.game_id ?? lot.gameId ?? "")}" data-raise-ts="${d.next_raise ?? ""}" data-raise-active="${d.active ? "1" : "0"}" data-raise-auto="${d.auto_raise !== false ? "1" : "0"}">${icon("up")}<span class="rp-txt tnum">${esc(rv.text)}</span></span>
+                </div>
             </div>
             <div class="list">
                 <div class="field">
@@ -7390,6 +7575,8 @@
             try {
                 const r = await api(`/api/lots/${lot.id}`, { method: "POST", body: { active: act.checked } });
                 act.checked = r.active; onChange({ id: lot.id, active: r.active });
+                const sp = box.querySelector("#ls-raise-pill");
+                if (sp) { sp.dataset.raiseActive = r.active ? "1" : "0"; tickRaisePills(false); }
                 toast(r.active ? "Лот включён" : "Лот выключен");
             } catch (e) { act.checked = !act.checked; toast(e.message, "err"); }
             finally { act.disabled = false; }

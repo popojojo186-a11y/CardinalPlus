@@ -379,6 +379,27 @@ svg.i { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor;
 .game-t .chev.rot { transform: rotate(90deg); }
 .game.collapsed .game-t .chev.rot { transform: none; }
 .game.collapsed .game-b { display: none; }
+.raise-pill {
+    display: inline-flex; align-items: center; gap: 5px; flex: none;
+    padding: 4px 9px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; line-height: 1.2; white-space: nowrap;
+    color: var(--text-2); background: var(--surface-2, rgba(128, 128, 128, .12));
+    border: 1px solid var(--line);
+}
+.raise-pill svg.i { width: 13px; height: 13px; color: var(--brand); flex: none; }
+.raise-pill.soon {
+    color: var(--green, #22c55e);
+    background: color-mix(in srgb, var(--green, #22c55e) 12%, transparent);
+    border-color: color-mix(in srgb, var(--green, #22c55e) 32%, transparent);
+}
+.raise-pill.soon svg.i { color: currentColor; }
+.raise-pill.off { opacity: .65; }
+.raise-pill.off svg.i { color: var(--muted); }
+.raise-pill[hidden] { display: none; }
+@media (max-width: 480px) {
+    .game-h { flex-wrap: wrap; row-gap: 6px; }
+    .raise-pill { font-size: 11.5px; padding: 3px 8px; }
+}
 .sub-l { font-size: 12.5px; font-weight: 600; color: var(--muted); margin: 10px 6px 6px; }
 .sub-l:first-child { margin-top: 0; }
 .lot .price { margin-left: 4px; }

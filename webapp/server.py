@@ -237,7 +237,7 @@ class WebApp:
         self.chats.on_fetch = lambda chat_id, name, messages: self.inbox.archive(messages, chat_id, name)
         self.reviews = Reviews(cardinal, self.automation, self.sales)
         self.reviews.install()
-        self.pulse = {"orders": 0, "lots": 0, "chats": 0, "reviews": 0, "stock": 0, "balance": 0}
+        self.pulse = {"orders": 0, "lots": 0, "chats": 0, "reviews": 0, "stock": 0, "balance": 0, "raise": 0}
         self._pulse_lock = threading.Lock()
         self._balance_lock = threading.Lock()
         self._balance_refreshed_at = time.time() if cardinal.balance is not None else 0.0
@@ -336,9 +336,12 @@ class WebApp:
         def on_delivery(*_):
             self.bump("stock", "orders")
 
+        def on_raise(*_):
+            self.bump("raise")
+
         for attr, fn in (("new_order_handlers", on_order), ("order_status_changed_handlers", on_status),
                          ("new_message_handlers", on_message), ("last_chat_message_changed_handlers", on_chat),
-                         ("post_delivery_handlers", on_delivery)):
+                         ("post_delivery_handlers", on_delivery), ("post_lots_raise_handlers", on_raise)):
             handlers = getattr(c, attr, None)
             if isinstance(handlers, list):
                 handlers.append(safe(fn))

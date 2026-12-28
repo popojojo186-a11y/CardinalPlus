@@ -10,6 +10,7 @@ get_lot_fields -> правка -> save_lot.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -53,9 +54,13 @@ class LotsService:
         self._coef: dict[int, float] = {}
         self._calc_cache: dict[tuple[int, float], tuple[float, tuple]] = {}
         self._syncing = False
+        self._sync_in_progress = False
         self._sync_done = 0
         self._sync_total = 0
         self._sync_needed = False
+        self._sync_force_needed = False
+        self._wake_event = threading.Event()
+        self._local_patches: dict[int, dict] = {}
         self._demo = None
         try:
             from webapp import config as webapp_config
@@ -70,7 +75,7 @@ class LotsService:
                 self._cache = (0.0, disk)
             acc = getattr(self.crd, "account", None)
             if acc is not None and getattr(acc, "is_initiated", False):
-                self._start_bg_refresh(force=False, delay=4.0)
+                self._start_bg_refresh(force=False, delay=4.0, requeue=False)
 
     def _remember_fields(self, lot_id: int, my_price: float | None):
         if my_price is None:
@@ -94,10 +99,18 @@ class LotsService:
         with self._lock:
             self._demo = DemoAccount() if enabled else None
             self._my_price.clear(); self._list_price.clear(); self._coef.clear(); self._calc_cache.clear()
+            self._local_patches.clear()
             self._cache = None
         cfg = webapp_config.load()
         cfg["demo_lots"] = bool(enabled)
         webapp_config.save(cfg)
+        if not enabled:
+            disk = self._load_disk_cache()
+            if disk is not None:
+                with self._lock:
+                    if self._cache is None:
+                        self._cache = (0.0, disk)
+            self._start_bg_refresh(force=False, requeue=False)
 
     def _acc(self):
         return self._demo or self.crd.account
@@ -164,7 +177,10 @@ class LotsService:
         ids = self._known_subcategories()
         ids.add(sub_id)
         self._remember_subcategories(ids)
-        self.invalidate()
+        with self._lock:
+            if self._cache:
+                self._cache = (0.0, self._cache[1])
+        self._start_bg_refresh(force=True, requeue=True)
 
     # ---------- дисковый кэш и фоновое обновление ----------
     def _load_disk_cache(self) -> dict | None:
@@ -251,49 +267,86 @@ class LotsService:
             g["active"] = sum(1 for l in all_lots if l["active"])
         return {"games": result, "errors": [], "updated": int(time.time()), "demo": self.demo}
 
+    def _apply_patch_to_data(self, data: dict, lot_id: int, *, price: float | None = None, active: bool | None = None) -> bool:
+        hit = False
+        for g in data.get("games") or []:
+            for s in g.get("subcategories") or []:
+                for l in s.get("lots") or []:
+                    if int(l.get("id") or 0) == int(lot_id):
+                        if active is not None:
+                            l["active"] = bool(active)
+                        if price is not None:
+                            sub_id = int(s.get("id") or 0)
+                            coef = self._coef.get(sub_id)
+                            if coef:
+                                l["price"] = round(float(price) * coef, 2)
+                            l["my_price"] = price
+                            l["my_price_exact"] = True
+                        hit = True
+            if hit:
+                all_lots = [l for s in g.get("subcategories") or [] for l in s.get("lots") or []]
+                g["total"] = len(all_lots)
+                g["active"] = sum(1 for l in all_lots if l.get("active"))
+        return hit
+
+    def _remove_from_data(self, data: dict, lot_id: int) -> bool:
+        hit = False
+        for g in data.get("games") or []:
+            for s in g.get("subcategories") or []:
+                before = len(s.get("lots") or [])
+                s["lots"] = [l for l in s.get("lots") or [] if int(l.get("id") or 0) != int(lot_id)]
+                if len(s["lots"]) != before:
+                    hit = True
+            g["subcategories"] = [s for s in g.get("subcategories") or [] if s.get("lots")]
+            all_lots = [l for s in g["subcategories"] for l in s.get("lots") or []]
+            g["total"], g["active"] = len(all_lots), sum(1 for l in all_lots if l.get("active"))
+        if hit:
+            data["games"] = [g for g in data.get("games") or [] if g.get("total")]
+        return hit
+
     def _patch_cached_lot(self, lot_id: int, *, price: float | None = None, active: bool | None = None) -> None:
         """Обновляет цену/активность лота прямо в памяти и на диске без сброса всего кэша."""
         snapshot = None
+        lid = int(lot_id)
         with self._lock:
+            if self._syncing:
+                entry = self._local_patches.setdefault(lid, {})
+                if not entry.get("deleted"):
+                    if price is not None:
+                        entry["price"] = price
+                    if active is not None:
+                        entry["active"] = bool(active)
             if not self._cache:
                 return
             data = self._cache[1]
-            hit = False
-            for g in data.get("games") or []:
-                for s in g.get("subcategories") or []:
-                    for l in s.get("lots") or []:
-                        if int(l.get("id") or 0) == int(lot_id):
-                            if active is not None:
-                                l["active"] = bool(active)
-                            if price is not None:
-                                sub_id = int(s.get("id") or 0)
-                                coef = self._coef.get(sub_id)
-                                if coef:
-                                    l["price"] = round(float(price) * coef, 2)
-                                l["my_price"] = price
-                                l["my_price_exact"] = True
-                            hit = True
-                if hit:
-                    all_lots = [l for s in g.get("subcategories") or [] for l in s.get("lots") or []]
-                    g["total"] = len(all_lots)
-                    g["active"] = sum(1 for l in all_lots if l.get("active"))
-            if hit:
+            if self._apply_patch_to_data(data, lid, price=price, active=active):
                 data["updated"] = int(time.time())
-                snapshot = data
+                snapshot = copy.deepcopy(data)
         if snapshot is not None:
             self._save_disk_cache(snapshot)
 
-    def _start_bg_refresh(self, force: bool = False, delay: float = 0.0) -> None:
+    def _start_bg_refresh(self, force: bool = False, delay: float = 0.0, requeue: bool = False) -> None:
         if self.demo:
             return
+        if delay <= 0:
+            self._wake_event.set()
         with self._lock:
             if self._syncing:
-                self._sync_needed = True
+                if self._sync_in_progress:
+                    if force or requeue:
+                        self._sync_needed = True
+                if force:
+                    self._sync_force_needed = True
                 return
             self._syncing = True
+            self._sync_in_progress = False
             self._sync_done = 0
             self._sync_total = 0
             self._sync_needed = False
+            self._sync_force_needed = False
+            self._local_patches.clear()
+            if delay > 0:
+                self._wake_event.clear()
         threading.Thread(
             target=self._bg_refresh_worker,
             args=(force, delay),
@@ -304,26 +357,45 @@ class LotsService:
     def _bg_refresh_worker(self, force: bool, delay: float) -> None:
         try:
             if delay > 0:
-                time.sleep(delay)
-            cur_force = force
+                self._wake_event.wait(delay)
+            self._wake_event.clear()
+            with self._lock:
+                cur_force = force or self._sync_force_needed
+                self._sync_force_needed = False
+                self._sync_needed = False
+                self._sync_in_progress = True
             while True:
                 if self.demo:
                     break
                 fresh = self._load(fresh=cur_force)
                 with self._lock:
+                    for lid, patch in list(self._local_patches.items()):
+                        if patch.get("deleted"):
+                            self._remove_from_data(fresh, lid)
+                        else:
+                            self._apply_patch_to_data(fresh, lid, price=patch.get("price"), active=patch.get("active"))
+                    self._local_patches.clear()
                     self._cache = (time.time(), fresh)
+                    disk_snap = copy.deepcopy(fresh)
                     again = self._sync_needed
+                    next_force = self._sync_force_needed
                     self._sync_needed = False
-                self._save_disk_cache(fresh)
+                    self._sync_force_needed = False
+                    if not again:
+                        self._sync_in_progress = False
+                self._save_disk_cache(disk_snap)
                 if not again:
                     break
-                cur_force = False
+                cur_force = next_force
                 time.sleep(1.0)
         except Exception:
             logger.debug("TRACEBACK", exc_info=True)
         finally:
             with self._lock:
                 self._syncing = False
+                self._sync_in_progress = False
+                self._sync_needed = False
+                self._sync_force_needed = False
 
     # ---------- список ----------
     def invalidate(self):
@@ -336,23 +408,91 @@ class LotsService:
             if self._cache:
                 self._cache = (0.0, self._cache[1])
         if not self.demo:
-            self._start_bg_refresh(force=False)
+            self._start_bg_refresh(force=False, requeue=True)
+
+    def _raise_state(self) -> tuple[bool, dict, dict, float]:
+        if self.demo:
+            return (True, {}, {}, 0.0)
+        auto_raise = False
+        try:
+            cfg = getattr(self.crd, "MAIN_CFG", None)
+            if cfg is not None and "FunPay" in cfg:
+                auto_raise = bool(cfg["FunPay"].getboolean("autoRaise"))
+        except Exception:
+            auto_raise = False
+        raise_time = dict(getattr(self.crd, "raise_time", None) or {})
+        raised_time = dict(getattr(self.crd, "raised_time", None) or {})
+        acc = getattr(self.crd, "account", None)
+        last_429 = float(getattr(acc, "last_429_err_time", 0) or 0)
+        now = time.time()
+        cooldown_until = (last_429 + 35.0) if (last_429 > 0 and now - last_429 < 35.0) else 0.0
+        return (auto_raise, raise_time, raised_time, cooldown_until)
+
+    def _game_raise_info(self, game_id: int | None, auto_raise: bool, raise_time: dict,
+                         raised_time: dict, cooldown_until: float, *, demo_idx: int = 0) -> dict:
+        if self.demo:
+            now_i = int(time.time())
+            return {"next_raise": now_i + 840 + demo_idx * 1950, "last_raise": now_i - 2700}
+        if game_id is None:
+            return {"next_raise": None, "last_raise": None}
+        gid = int(game_id)
+        raw_next = raise_time.get(gid)
+        if raw_next is None:
+            raw_next = raise_time.get(str(gid))
+        raw_last = raised_time.get(gid)
+        if raw_last is None:
+            raw_last = raised_time.get(str(gid))
+        if raw_next is not None:
+            next_val = int(round(max(float(raw_next), cooldown_until)))
+        elif cooldown_until > 0:
+            next_val = int(round(cooldown_until))
+        else:
+            next_val = None
+        last_val = int(round(float(raw_last))) if raw_last else None
+        return {"next_raise": next_val, "last_raise": last_val}
+
+    def _game_of(self, lot_id: int) -> int | None:
+        target = int(lot_id)
+        with self._lock:
+            entry = self._cache
+            if not entry:
+                return None
+            for g in entry[1].get("games") or []:
+                for s in g.get("subcategories") or []:
+                    for l in s.get("lots") or []:
+                        if int(l.get("id") or 0) == target:
+                            return int(g["id"]) if g.get("id") is not None else None
+        return None
 
     def _with_prices(self, cached: dict, *, is_stale: bool = False) -> dict:
-        for g in cached.get("games") or []:
-            for s in g.get("subcategories") or []:
-                for l in s.get("lots") or []:
-                    l.update(self._my_price_info(l["id"], s["id"], l["price"]))
+        auto_raise, raise_time, raised_time, cooldown_until = self._raise_state()
         with self._lock:
+            games_copy = []
+            for idx, g in enumerate(cached.get("games") or []):
+                subs_copy = []
+                for s in g.get("subcategories") or []:
+                    sid = s["id"]
+                    lots_copy = [
+                        {**l, **self._my_price_info(l["id"], sid, l["price"])}
+                        for l in s.get("lots") or []
+                    ]
+                    subs_copy.append({**s, "lots": lots_copy})
+                r_info = self._game_raise_info(
+                    g.get("id"), auto_raise, raise_time, raised_time, cooldown_until, demo_idx=idx
+                )
+                games_copy.append({**g, **r_info, "subcategories": subs_copy})
             syncing = self._syncing
             sync_done = self._sync_done
             sync_total = self._sync_total
         return {
             **cached,
+            "games": games_copy,
             "syncing": syncing,
             "sync_done": sync_done,
             "sync_total": sync_total,
             "stale": is_stale,
+            "auto_raise": auto_raise,
+            "server_time": int(time.time()),
         }
 
     def list(self, refresh: bool = False) -> dict:
@@ -376,7 +516,7 @@ class LotsService:
         ts, cached = entry
         is_stale = bool(refresh) or (time.time() - ts >= LIST_TTL)
         if is_stale:
-            self._start_bg_refresh(force=bool(refresh))
+            self._start_bg_refresh(force=bool(refresh), requeue=bool(refresh))
         return self._with_prices(cached, is_stale=is_stale)
 
     def flat_lots(self, refresh: bool = False) -> tuple[list[dict], bool]:
@@ -413,55 +553,58 @@ class LotsService:
                 for g in self._cache[1].get("games") or []:
                     g_meta = {"id": g["id"], "name": g["name"], "position": g.get("position", 0)}
                     for s in g.get("subcategories") or []:
-                        prev_by_sub[int(s["id"])] = (g_meta, s)
+                        prev_by_sub[int(s["id"])] = (g_meta, copy.deepcopy(s))
             self._sync_total = len(sub_ids)
             self._sync_done = 0
         games: dict[int, dict] = {}
         errors = []
         still_used = set()
-        with self._funpay_lock:
-            for idx, sub_id in enumerate(sub_ids):
-                if idx > 0 and not self.demo:
-                    time.sleep(0.45)
-                before_429 = float(getattr(acc, "last_429_err_time", 0) or 0)
-                try:
+        for idx, sub_id in enumerate(sub_ids):
+            if idx > 0 and not self.demo:
+                time.sleep(0.45)
+            got_429 = False
+            try:
+                with self._funpay_lock:
+                    before_429 = float(getattr(acc, "last_429_err_time", 0) or 0)
                     lots = acc.get_my_subcategory_lots(sub_id)
-                except Exception as e:
-                    logger.debug("TRACEBACK", exc_info=True)
-                    errors.append(f"подкатегория {sub_id}: {e.__class__.__name__}")
-                    if sub_id in prev_by_sub:
-                        g_meta, prev_s = prev_by_sub[sub_id]
-                        game = games.setdefault(g_meta["id"], {**g_meta, "subcategories": []})
-                        game["subcategories"].append(prev_s)
-                        still_used.add(sub_id)
-                    with self._lock:
-                        self._sync_done = idx + 1
-                    continue
-                if not self.demo and float(getattr(acc, "last_429_err_time", 0) or 0) > before_429:
-                    time.sleep(3.0)
+                    got_429 = (not self.demo and float(getattr(acc, "last_429_err_time", 0) or 0) > before_429)
+            except Exception as e:
+                logger.debug("TRACEBACK", exc_info=True)
+                errors.append(f"подкатегория {sub_id}: {e.__class__.__name__}")
+                if sub_id in prev_by_sub:
+                    g_meta, prev_s = prev_by_sub[sub_id]
+                    game = games.setdefault(g_meta["id"], {**g_meta, "subcategories": []})
+                    game["subcategories"].append(prev_s)
+                    still_used.add(sub_id)
                 with self._lock:
                     self._sync_done = idx + 1
-                if not lots:
-                    continue
-                still_used.add(sub_id)
-                sub = lots[0].subcategory
-                cat = sub.category
+                continue
+            if got_429:
+                time.sleep(3.0)
+            with self._lock:
+                self._sync_done = idx + 1
+            if not lots:
+                continue
+            still_used.add(sub_id)
+            sub = lots[0].subcategory
+            cat = sub.category
+            with self._lock:
                 for l in lots:
                     self._list_price[int(l.id)] = (int(sub.id), l.price)
-                game = games.setdefault(cat.id, {"id": cat.id, "name": cat.name, "position": getattr(cat, "position", 0),
-                                                  "subcategories": []})
-                game["subcategories"].append({
-                    "id": sub.id, "name": sub.name,
-                    "lots": [{
-                        "id": l.id,
-                        "title": l.description or "Без названия",
-                        "server": l.server, "side": l.side,
-                        "price": l.price, "currency": str(l.currency),
-                        "amount": l.amount, "auto": l.auto, "active": l.active,
-                        "link": l.public_link,
-                        "edit_link": f"https://funpay.com/lots/offerEdit?offer={l.id}",
-                    } for l in lots],
-                })
+            game = games.setdefault(cat.id, {"id": cat.id, "name": cat.name, "position": getattr(cat, "position", 0),
+                                              "subcategories": []})
+            game["subcategories"].append({
+                "id": sub.id, "name": sub.name,
+                "lots": [{
+                    "id": l.id,
+                    "title": l.description or "Без названия",
+                    "server": l.server, "side": l.side,
+                    "price": l.price, "currency": str(l.currency),
+                    "amount": l.amount, "auto": l.auto, "active": l.active,
+                    "link": l.public_link,
+                    "edit_link": f"https://funpay.com/lots/offerEdit?offer={l.id}",
+                } for l in lots],
+            })
         if still_used and not self.demo:
             self._remember_subcategories(set(sub_ids))
         result = sorted(games.values(), key=lambda g: g["name"].lower())
@@ -591,12 +734,24 @@ class LotsService:
         sub_id = int(lf.subcategory.id) if lf.subcategory else self._sub_of(lot_id)
         if sub_id and lf.price and buyer_price and lf.price > 0 and buyer_price > 0:
             self._coef[int(sub_id)] = buyer_price / lf.price
+        game_id = (
+            int(lf.subcategory.category.id)
+            if lf.subcategory and getattr(lf.subcategory, "category", None)
+            else self._game_of(lot_id)
+        )
+        auto_raise, raise_time, raised_time, cooldown_until = self._raise_state()
+        r_info = self._game_raise_info(game_id, auto_raise, raise_time, raised_time, cooldown_until)
         return {
             "id": lot_id, "title": lf.title_ru or lf.title_en, "price": lf.price, "currency": str(lf.currency),
             "active": lf.active, "amount": lf.amount, "buyer_prices": methods, "buyer_price": buyer_price,
             "subcategory_id": sub_id,
             "subcategory": lf.subcategory.name if lf.subcategory else None,
             "game": lf.subcategory.category.name if lf.subcategory else None,
+            "game_id": game_id,
+            "auto_raise": auto_raise,
+            "next_raise": r_info["next_raise"],
+            "last_raise": r_info["last_raise"],
+            "server_time": int(time.time()),
         }
 
     def _apply(self, lot_id: int, *, price: float | None = None, active: bool | None = None,
@@ -728,18 +883,16 @@ class LotsService:
     def _forget(self, lot_id: int) -> None:
         """Убрать удалённый лот из памяти и из списка, чтобы он сразу пропал в приложении."""
         snapshot = None
+        lid = int(lot_id)
         with self._lock:
-            self._my_price.pop(lot_id, None)
-            self._list_price.pop(lot_id, None)
+            self._my_price.pop(lid, None)
+            self._list_price.pop(lid, None)
+            if self._syncing:
+                self._local_patches[lid] = {"deleted": True}
             if self._cache:
-                for g in self._cache[1]["games"]:
-                    for s in g["subcategories"]:
-                        s["lots"] = [l for l in s["lots"] if l["id"] != lot_id]
-                    g["subcategories"] = [s for s in g["subcategories"] if s["lots"]]
-                    all_lots = [l for s in g["subcategories"] for l in s["lots"]]
-                    g["total"], g["active"] = len(all_lots), sum(1 for l in all_lots if l["active"])
-                self._cache[1]["games"] = [g for g in self._cache[1]["games"] if g["total"]]
-                snapshot = self._cache[1]
+                if self._remove_from_data(self._cache[1], lid):
+                    self._cache[1]["updated"] = int(time.time())
+                    snapshot = copy.deepcopy(self._cache[1])
         if snapshot is not None:
             self._save_disk_cache(snapshot)
 
@@ -800,7 +953,7 @@ class LotsService:
             except Exception as e:
                 logger.debug("TRACEBACK", exc_info=True)
                 raise LotsError(_error_text(e))
-        self.invalidate()
+        self.mark_stale()
         return {"ok": True, "active": bool(active)}
 
     # ---------- массовые изменения ----------
@@ -837,6 +990,7 @@ class LotsService:
                     else:
                         old, new, act = self._apply(lot_id, price_fn=price_fn, active=active,
                                                     price_mode=price_mode, buyer_calc_cache=buyer_calc_cache)
+                        self._patch_cached_lot(lot_id, price=new, active=act)
                         item.update(ok=True, old_price=old, price=new, active=act)
                     job["ok"] += 1
                 except Exception as e:
@@ -847,7 +1001,7 @@ class LotsService:
                 time.sleep(REQUEST_PAUSE)
         job["status"] = "finished"
         job["finished"] = int(time.time())
-        self.invalidate()
+        self.mark_stale()
         logger.info(f"Mini App: массовое изменение завершено: успешно {job['ok']}, с ошибкой {job['failed']}.")
         # чистим старые задачи
         for k in [k for k, j in self.jobs.items() if j["status"] == "finished" and time.time() - j.get("finished", 0) > 3600]:
